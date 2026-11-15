@@ -20,7 +20,14 @@ object Id3 {
         val artist: String?,
         val album: String?,
         val lyrics: List<Lyrics>,
-        val cover: ByteArray?
+        val cover: ByteArray?,
+        val year: String? = null,
+        val genre: String? = null,
+        val trackNo: String? = null,
+        val composer: String? = null,
+        val albumArtist: String? = null,
+        val comment: String? = null,
+        val location: String? = null
     )
 
     private class RawFrame(val id: String, val data: ByteArray)
@@ -110,18 +117,62 @@ object Id3 {
         var title: String? = null
         var artist: String? = null
         var album: String? = null
+        var year: String? = null
+        var genre: String? = null
+        var trackNo: String? = null
+        var composer: String? = null
+        var albumArtist: String? = null
+        var comment: String? = null
+        var location: String? = null
         val lyrics = mutableListOf<Lyrics>()
         var cover: ByteArray? = null
+        fun text(f: RawFrame): String? =
+            if (f.data.isNotEmpty()) decodeText(f.data[0].toInt(), f.data, 1, f.data.size - 1).ifBlank { null } else null
         for (f in p.frames) {
             when (f.id) {
-                "TIT2" -> if (f.data.isNotEmpty()) title = decodeText(f.data[0].toInt(), f.data, 1, f.data.size - 1)
-                "TPE1" -> if (f.data.isNotEmpty()) artist = decodeText(f.data[0].toInt(), f.data, 1, f.data.size - 1)
-                "TALB" -> if (f.data.isNotEmpty()) album = decodeText(f.data[0].toInt(), f.data, 1, f.data.size - 1)
+                "TIT2" -> title = text(f) ?: title
+                "TPE1" -> artist = text(f) ?: artist
+                "TALB" -> album = text(f) ?: album
+                "TDRC", "TYER" -> year = text(f) ?: year
+                "TCON" -> genre = text(f) ?: genre
+                "TRCK" -> trackNo = text(f) ?: trackNo
+                "TCOM" -> composer = text(f) ?: composer
+                "TPE2" -> albumArtist = text(f) ?: albumArtist
+                "COMM" -> if (comment == null) comment = parseComment(f.data)
+                "TXXX" -> if (location == null) location = parseTxxx(f.data, "Location")
                 "USLT" -> parseUslt(f.data)?.let { lyrics.add(it) }
                 "APIC" -> if (cover == null) cover = parseApic(f.data)
             }
         }
-        return Tag(title, artist, album, lyrics, cover)
+        return Tag(title, artist, album, lyrics, cover, year, genre, trackNo, composer, albumArtist, comment, location)
+    }
+
+    /** COMM frame: same envelope as USLT (enc, lang, descriptor, text). */
+    private fun parseComment(data: ByteArray): String? {
+        if (data.size < 5) return null
+        val enc = data[0].toInt()
+        val textStart = afterTerminator(enc, data, 4)
+        val t = decodeText(enc, data, textStart, data.size - textStart)
+        return t.ifBlank { null }
+    }
+
+    /** TXXX frame: enc, descriptor, value. Returns the value when the descriptor matches. */
+    private fun parseTxxx(data: ByteArray, wantDesc: String): String? {
+        if (data.size < 2) return null
+        val enc = data[0].toInt()
+        val valueStart = afterTerminator(enc, data, 1)
+        val desc = decodeText(enc, data, 1, maxOf(0, valueStart - 1 - if (enc == 1 || enc == 2) 2 else 1))
+        if (!desc.equals(wantDesc, ignoreCase = true)) return null
+        val v = decodeText(enc, data, valueStart, data.size - valueStart)
+        return v.ifBlank { null }
+    }
+
+    /** Descriptor of a TXXX frame, for filtering on write. */
+    private fun txxxDesc(data: ByteArray): String {
+        if (data.size < 2) return ""
+        val enc = data[0].toInt()
+        val valueStart = afterTerminator(enc, data, 1)
+        return decodeText(enc, data, 1, maxOf(0, valueStart - 1 - if (enc == 1 || enc == 2) 2 else 1))
     }
 
     private fun parseUslt(data: ByteArray): Lyrics? {
@@ -168,6 +219,27 @@ object Id3 {
         return RawFrame("USLT", data)
     }
 
+    private fun commentFrame(text: String): RawFrame {
+        val body = text.toByteArray(Charsets.UTF_8)
+        val data = ByteArray(1 + 3 + 1 + body.size)
+        data[0] = 3
+        "eng".toByteArray(Charsets.ISO_8859_1).copyInto(data, 1)
+        data[4] = 0 // empty descriptor
+        body.copyInto(data, 5)
+        return RawFrame("COMM", data)
+    }
+
+    private fun txxxFrame(desc: String, value: String): RawFrame {
+        val d = desc.toByteArray(Charsets.UTF_8)
+        val v = value.toByteArray(Charsets.UTF_8)
+        val data = ByteArray(1 + d.size + 1 + v.size)
+        data[0] = 3
+        d.copyInto(data, 1)
+        data[1 + d.size] = 0
+        v.copyInto(data, 2 + d.size)
+        return RawFrame("TXXX", data)
+    }
+
     private fun apicFrame(image: ByteArray, mime: String): RawFrame {
         val mimeBytes = mime.toByteArray(Charsets.ISO_8859_1)
         val data = ByteArray(1 + mimeBytes.size + 1 + 1 + 1 + image.size)
@@ -197,7 +269,14 @@ object Id3 {
         album: String? = null,
         lyrics: List<Lyrics>? = null,
         cover: ByteArray? = null,
-        removeCover: Boolean = false
+        removeCover: Boolean = false,
+        year: String? = null,
+        genre: String? = null,
+        trackNo: String? = null,
+        composer: String? = null,
+        albumArtist: String? = null,
+        comment: String? = null,
+        location: String? = null
     ): Boolean {
         return try {
             val original = file.readBytes()
@@ -209,6 +288,14 @@ object Id3 {
                         "TIT2" -> title != null
                         "TPE1" -> artist != null
                         "TALB" -> album != null
+                        "TDRC", "TYER" -> year != null
+                        "TCON" -> genre != null
+                        "TRCK" -> trackNo != null
+                        "TCOM" -> composer != null
+                        "TPE2" -> albumArtist != null
+                        "COMM" -> comment != null
+                        "TXXX" -> location != null &&
+                            txxxDesc(f.data).equals("Location", ignoreCase = true)
                         "USLT" -> lyrics != null
                         "APIC" -> cover != null || removeCover
                         else -> false
@@ -221,6 +308,13 @@ object Id3 {
             if (title != null) out.add(textFrame("TIT2", title))
             if (artist != null) out.add(textFrame("TPE1", artist))
             if (album != null) out.add(textFrame("TALB", album))
+            if (year != null && year.isNotBlank()) out.add(textFrame("TDRC", year))
+            if (genre != null && genre.isNotBlank()) out.add(textFrame("TCON", genre))
+            if (trackNo != null && trackNo.isNotBlank()) out.add(textFrame("TRCK", trackNo))
+            if (composer != null && composer.isNotBlank()) out.add(textFrame("TCOM", composer))
+            if (albumArtist != null && albumArtist.isNotBlank()) out.add(textFrame("TPE2", albumArtist))
+            if (comment != null && comment.isNotBlank()) out.add(commentFrame(comment))
+            if (location != null && location.isNotBlank()) out.add(txxxFrame("Location", location))
             out.addAll(kept)
             if (lyrics != null) lyrics.forEach { out.add(usltFrame(it)) }
             if (cover != null) {

@@ -9,6 +9,8 @@ import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -16,8 +18,19 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CloudUpload
+import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.LibraryMusic
+import androidx.compose.material.icons.filled.Timer
+import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
@@ -33,7 +46,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -56,6 +70,7 @@ fun SettingsScreen(onBack: () -> Unit, onRescan: () -> Unit) {
     val scope = rememberCoroutineScope()
     var backupStatus by remember { mutableStateOf("") }
     var showEq by remember { mutableStateOf(false) }
+    var sleepSel by remember { mutableStateOf(0) }
 
     val pickTree = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) {
@@ -67,122 +82,246 @@ fun SettingsScreen(onBack: () -> Unit, onRescan: () -> Unit) {
     Column(
         Modifier
             .fillMaxSize()
-            .background(Color.Black)
+            .background(Tokens.Bg)
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 16.dp)
     ) {
-        TextButton(onClick = onBack) { Text("‹ Back", color = Color.White) }
-        Text("Settings", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+        TextButton(onClick = onBack) { Text("‹ Back", color = Tokens.TextPrimary) }
+        Text("Settings", color = Tokens.TextPrimary, fontSize = 26.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(14.dp))
 
-        SectionTitle("Sleep timer")
-        Row {
-            listOf(0, 15, 30, 45, 60).forEach { mins ->
-                TextButton(onClick = {
-                    val intent = Intent(context, com.myu.player.core.PlaybackService::class.java)
-                        .setAction(com.myu.player.core.PlaybackService.ACTION_SLEEP)
-                        .putExtra(com.myu.player.core.PlaybackService.EXTRA_MINUTES, mins)
-                    context.startService(intent)
-                    Toast.makeText(
-                        context,
-                        if (mins == 0) "Sleep timer off" else "Sleep in $mins min",
-                        Toast.LENGTH_SHORT
-                    ).show()
-                }) {
-                    Text(
-                        if (mins == 0) "Off" else "$mins",
-                        color = if (PlayerState.sleepMinutesLeft == mins && mins > 0) Color.White else Color.Gray
-                    )
+        SectionCard(Icons.Filled.Timer, "Sleep timer") {
+            Row {
+                listOf(0, 15, 30, 45, 60).forEach { mins ->
+                    val selected = sleepSel == mins
+                    Box(
+                        Modifier
+                            .padding(end = 8.dp)
+                            .clip(CircleShape)
+                            .background(if (selected) Tokens.TextPrimary else Tokens.SurfaceHighest)
+                            .clickable {
+                                sleepSel = mins
+                                val intent = Intent(context, com.myu.player.core.PlaybackService::class.java)
+                                    .setAction(com.myu.player.core.PlaybackService.ACTION_SLEEP)
+                                    .putExtra(com.myu.player.core.PlaybackService.EXTRA_MINUTES, mins)
+                                context.startService(intent)
+                                Toast.makeText(
+                                    context,
+                                    if (mins == 0) "Sleep timer off" else "Sleep in $mins min",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                            .padding(horizontal = 16.dp, vertical = 9.dp)
+                    ) {
+                        Text(
+                            if (mins == 0) "Off" else "$mins min",
+                            color = if (selected) Tokens.Bg else Tokens.TextSecondary,
+                            fontSize = 14.sp, fontWeight = FontWeight.Medium
+                        )
+                    }
+                }
+            }
+            if (PlayerState.sleepMinutesLeft > 0) {
+                Text(
+                    "${PlayerState.sleepMinutesLeft} min left",
+                    color = Tokens.TextMuted, fontSize = 12.sp,
+                    modifier = Modifier.padding(top = 8.dp)
+                )
+            }
+        }
+
+        SectionCard(Icons.Filled.GraphicEq, "Equalizer") {
+            if (PlayerState.audioSessionId == 0) {
+                Text("Play any track first — the equalizer attaches to the player.", color = Tokens.TextMuted, fontSize = 13.sp)
+            } else if (!showEq) {
+                OutlinedButton(onClick = { showEq = true }, modifier = Modifier.fillMaxWidth()) {
+                    Text("Open equalizer")
+                }
+            } else {
+                EqualizerPanel(PlayerState.audioSessionId)
+            }
+        }
+
+        SectionCard(Icons.Filled.LibraryMusic, "Library") {
+            Text("${Library.tracks.size} tracks indexed", color = Tokens.TextSecondary, fontSize = 14.sp)
+            Spacer(Modifier.height(10.dp))
+            OutlinedButton(onClick = onRescan, modifier = Modifier.fillMaxWidth()) {
+                Text("Rescan folders")
+            }
+            Spacer(Modifier.height(14.dp))
+            Text("Scan scope", color = Tokens.TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+            Spacer(Modifier.height(8.dp))
+            val libPrefs = remember {
+                context.getSharedPreferences("library", android.content.Context.MODE_PRIVATE)
+            }
+            var folderMode by remember { mutableStateOf(libPrefs.getString("folder_mode", "all") ?: "all") }
+            var folderPath by remember { mutableStateOf(libPrefs.getString("folder_path", "") ?: "") }
+            val pickLibraryFolder = rememberLauncherForActivityResult(
+                ActivityResultContracts.OpenDocumentTree()
+            ) { uri ->
+                if (uri != null) {
+                    val path = Library.pathFromTreeUri(uri)
+                    if (path != null) {
+                        libPrefs.edit()
+                            .putString("folder_mode", "folder")
+                            .putString("folder_path", path)
+                            .apply()
+                        folderMode = "folder"
+                        folderPath = path
+                        onRescan()
+                        Toast.makeText(context, "Library limited to that folder", Toast.LENGTH_SHORT).show()
+                    } else {
+                        Toast.makeText(context, "Couldn't read that folder", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+            Row {
+                listOf("all" to "All storage", "folder" to "One folder").forEach { (mode, label) ->
+                    val selected = folderMode == mode
+                    Box(
+                        Modifier
+                            .padding(end = 8.dp)
+                            .clip(CircleShape)
+                            .background(if (selected) Tokens.TextPrimary else Tokens.SurfaceHighest)
+                            .clickable {
+                                folderMode = mode
+                                libPrefs.edit().putString("folder_mode", mode).apply()
+                                onRescan()
+                            }
+                            .padding(horizontal = 16.dp, vertical = 9.dp)
+                    ) {
+                        Text(
+                            label,
+                            color = if (selected) Tokens.Bg else Tokens.TextSecondary,
+                            fontSize = 14.sp, fontWeight = FontWeight.Medium
+                        )
+                    }
+                }
+            }
+            if (folderMode == "folder") {
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    if (folderPath.isBlank()) "No folder chosen yet — the whole storage is still shown."
+                    else "Only: $folderPath",
+                    color = Tokens.TextMuted, fontSize = 12.sp
+                )
+                Spacer(Modifier.height(8.dp))
+                OutlinedButton(onClick = { pickLibraryFolder.launch(null) }, modifier = Modifier.fillMaxWidth()) {
+                    Text("Choose library folder")
+                }
+                Text(
+                    "Works for internal storage and the SD card.",
+                    color = Tokens.TextMuted, fontSize = 12.sp,
+                    modifier = Modifier.padding(top = 6.dp)
+                )
+            }
+            Spacer(Modifier.height(12.dp))
+            if (!Environment.isExternalStorageManager()) {
+                Text(
+                    "The fixer needs all-files access to rewrite tags in every folder.",
+                    color = Tokens.TextMuted, fontSize = 13.sp
+                )
+                Spacer(Modifier.height(8.dp))
+                OutlinedButton(
+                    onClick = {
+                        try {
+                            val intent = Intent(
+                                Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                                Uri.parse("package:" + context.packageName)
+                            )
+                            context.startActivity(intent)
+                        } catch (e: Exception) {
+                            context.startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) { Text("Grant all-files access") }
+            } else {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Filled.Folder, contentDescription = null, tint = Tokens.TextMuted, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("All-files access granted — the fixer can write anywhere.", color = Tokens.TextMuted, fontSize = 13.sp)
                 }
             }
         }
-        if (PlayerState.sleepMinutesLeft > 0) {
-            Text("${PlayerState.sleepMinutesLeft} min left", color = Color.Gray, fontSize = 12.sp)
-        }
 
-        SectionTitle("Equalizer")
-        if (PlayerState.audioSessionId == 0) {
-            Text("Play any track first — the equalizer attaches to the player.", color = Color.Gray, fontSize = 13.sp)
-        } else if (!showEq) {
-            OutlinedButton(onClick = { showEq = true }) { Text("Open equalizer") }
-        } else {
-            EqualizerPanel(PlayerState.audioSessionId)
-        }
-
-        SectionTitle("Library")
-        Text("${Library.tracks.size} track(s) indexed", color = Color.Gray, fontSize = 13.sp)
-        OutlinedButton(onClick = onRescan) { Text("Rescan folders") }
-        Spacer(Modifier.height(6.dp))
-        if (!Environment.isExternalStorageManager()) {
+        SectionCard(Icons.Filled.CloudUpload, "Google Drive backup") {
             Text(
-                "The fixer needs all-files access to rewrite tags in every folder.",
-                color = Color.Gray, fontSize = 13.sp
+                "Pick a folder (a Drive folder works) once; “Back up now” copies every song that isn't already there. Manual on purpose.",
+                color = Tokens.TextMuted, fontSize = 13.sp
             )
-            OutlinedButton(onClick = {
-                try {
-                    val intent = Intent(
-                        Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
-                        Uri.parse("package:" + context.packageName)
-                    )
-                    context.startActivity(intent)
-                } catch (e: Exception) {
-                    context.startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+            Spacer(Modifier.height(10.dp))
+            Row {
+                OutlinedButton(onClick = { pickTree.launch(null) }, modifier = Modifier.weight(1f)) {
+                    Text("Choose folder")
                 }
-            }) { Text("Grant all-files access") }
-        } else {
-            Text("All-files access: granted — the fixer can write anywhere.", color = Color.Gray, fontSize = 13.sp)
-        }
-
-        SectionTitle("Google Drive backup")
-        Text(
-            "Pick a folder (a Drive folder works) once; “Back up now” copies every song that isn't already there. Manual on purpose.",
-            color = Color.Gray, fontSize = 13.sp
-        )
-        Spacer(Modifier.height(6.dp))
-        Row {
-            OutlinedButton(onClick = { pickTree.launch(null) }) { Text("Choose backup folder") }
-            Spacer(Modifier.padding(horizontal = 4.dp))
-            OutlinedButton(onClick = {
-                if (Backup.savedTree(context) == null) {
-                    backupStatus = "Choose a backup folder first."
-                } else {
-                    backupStatus = "Backing up…"
-                    scope.launch {
-                        val result = withContext(Dispatchers.IO) {
-                            Backup.runBackup(context) { done, total ->
-                                backupStatus = "Backing up… $done / $total"
+                Spacer(Modifier.width(10.dp))
+                OutlinedButton(
+                    onClick = {
+                        if (Backup.savedTree(context) == null) {
+                            backupStatus = "Choose a backup folder first."
+                        } else {
+                            backupStatus = "Backing up…"
+                            scope.launch {
+                                val result = withContext(Dispatchers.IO) {
+                                    Backup.runBackup(context) { done, total ->
+                                        backupStatus = "Backing up… $done / $total"
+                                    }
+                                }
+                                backupStatus = if (result == null) {
+                                    "Backup folder unavailable — pick it again."
+                                } else {
+                                    "Done: ${result.copied} copied, ${result.skipped} already there, ${result.failed} failed."
+                                }
                             }
                         }
-                        backupStatus = if (result == null) {
-                            "Backup folder unavailable — pick it again."
-                        } else {
-                            "Done: ${result.copied} copied, ${result.skipped} already there, ${result.failed} failed."
-                        }
-                    }
-                }
-            }) { Text("Back up now") }
-        }
-        if (backupStatus.isNotEmpty()) {
-            Text(backupStatus, color = Color.Gray, fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp))
+                    },
+                    modifier = Modifier.weight(1f)
+                ) { Text("Back up now") }
+            }
+            if (backupStatus.isNotEmpty()) {
+                Text(backupStatus, color = Tokens.TextSecondary, fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp))
+            }
         }
 
-        SectionTitle("About")
-        Text("Music — built by Myu 🔷 for Grimm", color = Color.White, fontSize = 14.sp)
-        Text(
-            "No ads. No recommendations. No sign-in.\nYour files, your lyrics, your covers — embedded where they belong.",
-            color = Color.Gray, fontSize = 13.sp
-        )
+        SectionCard(Icons.Filled.Info, "About") {
+            Text("Music — built by Myu 🔷 for Grimm", color = Tokens.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "No ads. No recommendations. No sign-in.\nYour files, your lyrics, your covers — embedded where they belong.",
+                color = Tokens.TextMuted, fontSize = 13.sp
+            )
+        }
         Spacer(Modifier.height(24.dp))
     }
 }
 
 @Composable
-private fun SectionTitle(text: String) {
-    Spacer(Modifier.height(22.dp))
-    Text(
-        text.uppercase(), color = Color(0xFF7A7A85), fontSize = 12.sp,
-        fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp
-    )
-    Spacer(Modifier.height(8.dp))
+private fun SectionCard(icon: ImageVector, title: String, content: @Composable () -> Unit) {
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(vertical = 6.dp)
+            .clip(Tokens.CardShape)
+            .background(Tokens.Surface)
+            .padding(16.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                Modifier
+                    .size(34.dp)
+                    .clip(CircleShape)
+                    .background(Tokens.SurfaceHighest),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(icon, contentDescription = null, tint = Tokens.TextPrimary, modifier = Modifier.size(18.dp))
+            }
+            Spacer(Modifier.width(10.dp))
+            Text(title, color = Tokens.TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+        }
+        Spacer(Modifier.height(12.dp))
+        content()
+    }
 }
 
 @Composable
@@ -209,12 +348,12 @@ private fun EqualizerPanel(sessionId: Int) {
     }
     val e = eq
     if (e == null) {
-        Text("Equalizer unavailable on this device.", color = Color.Gray, fontSize = 13.sp)
+        Text("Equalizer unavailable on this device.", color = Tokens.TextMuted, fontSize = 13.sp)
         return
     }
     Column {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Enabled", color = Color.White, fontSize = 14.sp, modifier = Modifier.weight(1f))
+            Text("Enabled", color = Tokens.TextPrimary, fontSize = 14.sp, modifier = Modifier.weight(1f))
             Switch(checked = enabled, onCheckedChange = {
                 enabled = it
                 e.enabled = it
@@ -226,7 +365,7 @@ private fun EqualizerPanel(sessionId: Int) {
             } catch (ex: Exception) {
                 0
             }
-            Text("${freq} Hz", color = Color.Gray, fontSize = 12.sp)
+            Text("$freq Hz", color = Tokens.TextMuted, fontSize = 12.sp)
             Slider(
                 value = level.toFloat(),
                 onValueChange = {
@@ -239,9 +378,9 @@ private fun EqualizerPanel(sessionId: Int) {
                 },
                 valueRange = range.first.toFloat()..range.second.toFloat(),
                 colors = SliderDefaults.colors(
-                    thumbColor = Color.White,
-                    activeTrackColor = Color.White,
-                    inactiveTrackColor = Color(0xFF333338)
+                    thumbColor = Tokens.TextPrimary,
+                    activeTrackColor = Tokens.TextPrimary,
+                    inactiveTrackColor = Tokens.SurfaceHighest
                 ),
                 modifier = Modifier.fillMaxWidth()
             )

@@ -79,7 +79,29 @@ import kotlinx.coroutines.withContext
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContent { MusicApp() }
+        setContent {
+            androidx.compose.material3.MaterialTheme(
+                colorScheme = androidx.compose.material3.darkColorScheme(
+                    primary = Color.White,
+                    onPrimary = Color.Black,
+                    primaryContainer = Color(0xFF2A2A33),
+                    onPrimaryContainer = Color.White,
+                    secondary = Color(0xFFB8B8C0),
+                    onSecondary = Color.Black,
+                    background = Color.Black,
+                    onBackground = Color.White,
+                    surface = Color(0xFF16161B),
+                    onSurface = Color.White,
+                    surfaceVariant = Color(0xFF1F1F26),
+                    onSurfaceVariant = Color(0xFFB8B8C0),
+                    outline = Color(0xFF3A3A44),
+                    outlineVariant = Color(0xFF26262E),
+                    error = Color(0xFFE06565)
+                )
+            ) {
+                MusicApp()
+            }
+        }
     }
 }
 
@@ -232,10 +254,11 @@ fun MusicApp() {
                             )
                         }
                     }
-                    TabRow(
+                    androidx.compose.material3.ScrollableTabRow(
                         selectedTabIndex = tab,
                         containerColor = Color.Black,
                         contentColor = Color.White,
+                        edgePadding = 8.dp,
                         indicator = { positions ->
                             TabRowDefaults.SecondaryIndicator(
                                 modifier = Modifier.tabIndicatorOffset(positions[tab]),
@@ -261,7 +284,7 @@ fun MusicApp() {
                                         )
                                         Spacer(Modifier.width(5.dp))
                                         Text(
-                                            name, fontSize = 13.sp,
+                                            name, fontSize = 13.sp, softWrap = false, maxLines = 1,
                                             color = if (tab == i) Color.White else Color(0xFF7A7A85)
                                         )
                                     }

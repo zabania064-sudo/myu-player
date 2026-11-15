@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -30,13 +31,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.myu.player.core.Id3
-import com.myu.player.core.Library
 import com.myu.player.core.Lookup
 import com.myu.player.core.PlayerState
 import com.myu.player.core.Track
@@ -47,9 +48,9 @@ import java.io.File
 
 /**
  * The embed-fixer: everything here writes INTO the audio file itself —
- * title/artist/album, cover art, and lyrics in as many languages as the
- * file carries. Auto-lookup is a convenience; manual add/edit/delete is
- * the guarantee, because lookup can't find everything.
+ * tags, cover art, and lyrics in as many languages as the file carries.
+ * Auto-lookup is a convenience; manual add/edit/delete is the guarantee,
+ * because lookup can't find everything.
  */
 @Composable
 fun FixerScreen(track: Track, onBack: () -> Unit, onSaved: () -> Unit) {
@@ -58,9 +59,15 @@ fun FixerScreen(track: Track, onBack: () -> Unit, onSaved: () -> Unit) {
     var title by remember(track.path) { mutableStateOf(track.title) }
     var artist by remember(track.path) { mutableStateOf(track.artist) }
     var album by remember(track.path) { mutableStateOf(track.album) }
+    var year by remember(track.path) { mutableStateOf("") }
+    var genre by remember(track.path) { mutableStateOf("") }
+    var trackNo by remember(track.path) { mutableStateOf("") }
+    var composer by remember(track.path) { mutableStateOf("") }
+    var albumArtist by remember(track.path) { mutableStateOf("") }
+    var comment by remember(track.path) { mutableStateOf("") }
+    var place by remember(track.path) { mutableStateOf("") }
     var lyrics by remember(track.path) { mutableStateOf<List<Id3.Lyrics>?>(null) }
     var coverBytes by remember(track.path) { mutableStateOf<ByteArray?>(null) }
-    var coverLoaded by remember(track.path) { mutableStateOf(false) }
     var removeCover by remember(track.path) { mutableStateOf(false) }
     var busy by remember { mutableStateOf("") }
     var editing by remember { mutableStateOf<Id3.Lyrics?>(null) }
@@ -70,11 +77,17 @@ fun FixerScreen(track: Track, onBack: () -> Unit, onSaved: () -> Unit) {
         val tag = withContext(Dispatchers.IO) { Id3.read(File(track.path)) }
         lyrics = tag?.lyrics ?: emptyList()
         coverBytes = tag?.cover
-        coverLoaded = true
         if (tag != null) {
             tag.title?.let { title = it }
             tag.artist?.let { artist = it }
             tag.album?.let { album = it }
+            year = tag.year ?: ""
+            genre = tag.genre ?: ""
+            trackNo = tag.trackNo ?: ""
+            composer = tag.composer ?: ""
+            albumArtist = tag.albumArtist ?: ""
+            comment = tag.comment ?: ""
+            place = tag.location ?: ""
         }
     }
 
@@ -109,7 +122,14 @@ fun FixerScreen(track: Track, onBack: () -> Unit, onSaved: () -> Unit) {
                     album = album.trim(),
                     lyrics = lyrics ?: emptyList(),
                     cover = if (removeCover) null else coverBytes,
-                    removeCover = removeCover
+                    removeCover = removeCover,
+                    year = year.trim(),
+                    genre = genre.trim(),
+                    trackNo = trackNo.trim(),
+                    composer = composer.trim(),
+                    albumArtist = albumArtist.trim(),
+                    comment = comment.trim(),
+                    location = place.trim()
                 )
             }
             busy = ""
@@ -128,126 +148,183 @@ fun FixerScreen(track: Track, onBack: () -> Unit, onSaved: () -> Unit) {
     Column(
         Modifier
             .fillMaxSize()
-            .background(Color.Black)
+            .background(Tokens.Bg)
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 16.dp)
     ) {
-        TextButton(onClick = onBack) { Text("‹ Back", color = Color.White) }
-        Text("Fix this file", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-        Text(track.fileName, color = Color.Gray, fontSize = 12.sp)
+        TextButton(onClick = onBack) { Text("‹ Back", color = Tokens.TextPrimary) }
+        Text("Fix this file", color = Tokens.TextPrimary, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+        Text(track.fileName, color = Tokens.TextMuted, fontSize = 12.sp)
         Spacer(Modifier.height(14.dp))
 
-        TagField("Title", title) { title = it }
-        TagField("Artist", artist) { artist = it }
-        TagField("Album", album) { album = it }
+        FixerCard("Details") {
+            TagField("Title", title) { title = it }
+            TagField("Artist", artist) { artist = it }
+            TagField("Album", album) { album = it }
+            TagField("Album artist", albumArtist) { albumArtist = it }
+            TagField("Composer", composer) { composer = it }
+            Row {
+                Box(Modifier.weight(1f)) { TagField("Year", year) { year = it } }
+                Spacer(Modifier.width(10.dp))
+                Box(Modifier.weight(1f)) { TagField("Track #", trackNo) { trackNo = it } }
+            }
+            TagField("Genre", genre) { genre = it }
+            TagField("Place / location", place) { place = it }
+            TagField("Comment", comment) { comment = it }
+        }
 
-        Spacer(Modifier.height(18.dp))
-        Text("Cover art", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-        Spacer(Modifier.height(8.dp))
-        Row {
-            if (!removeCover && coverBytes != null) {
-                CoverImage(track, 84.dp)
-            } else {
-                Box(
-                    Modifier
-                        .height(84.dp)
-                        .fillMaxWidth(0.4f)
-                        .background(Color(0xFF26262B))
-                ) {
+        FixerCard("Cover art") {
+            Row {
+                val preview = coverBytes
+                if (!removeCover && preview != null) {
+                    val bmp = remember(preview) {
+                        try {
+                            android.graphics.BitmapFactory.decodeByteArray(preview, 0, preview.size)
+                        } catch (e: Exception) {
+                            null
+                        }
+                    }
+                    if (bmp != null) {
+                        androidx.compose.foundation.Image(
+                            bitmap = bmp.asImageBitmap(),
+                            contentDescription = null,
+                            contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                            modifier = Modifier
+                                .height(96.dp)
+                                .width(96.dp)
+                                .clip(Tokens.ThumbShape)
+                        )
+                    } else {
+                        CoverImage(track, 96.dp)
+                    }
+                } else {
+                    Box(
+                        Modifier
+                            .height(96.dp)
+                            .width(96.dp)
+                            .clip(Tokens.ThumbShape)
+                            .background(Tokens.SurfaceHighest)
+                    ) {
+                        Text(
+                            if (removeCover) "Removed" else "No cover",
+                            color = Tokens.TextMuted, modifier = Modifier.padding(10.dp), fontSize = 12.sp
+                        )
+                    }
+                }
+                Spacer(Modifier.width(12.dp))
+                Column {
                     Text(
-                        if (removeCover) "Removed" else "No cover",
-                        color = Color.Gray, modifier = Modifier.padding(8.dp)
+                        when {
+                            removeCover -> "Cover will be removed on save."
+                            coverBytes != null -> "New cover picked — it replaces the old one on save."
+                            else -> "This file has no embedded cover."
+                        },
+                        color = Tokens.TextMuted, fontSize = 13.sp
                     )
                 }
             }
-        }
-        if (coverBytes != null && !removeCover) {
-            Text("New cover picked — it replaces the old one on save.", color = Color.Gray, fontSize = 12.sp)
-        }
-        Row {
-            OutlinedButton(onClick = { pickCover.launch("image/*") }) { Text("Pick from gallery") }
-            Spacer(Modifier.padding(horizontal = 4.dp))
-            OutlinedButton(onClick = {
-                busy = "Looking up cover…"
-                scope.launch {
-                    val found = withContext(Dispatchers.IO) {
-                        Lookup.cover(artist.trim(), title.trim())
-                    }
-                    busy = ""
-                    if (found != null) {
-                        coverBytes = found
-                        removeCover = false
-                        toast("Cover found — save to embed it")
-                    } else {
-                        toast("No cover found online — pick one from your gallery")
-                    }
+            Spacer(Modifier.height(12.dp))
+            Row {
+                OutlinedButton(onClick = { pickCover.launch("image/*") }, modifier = Modifier.weight(1f)) {
+                    Text("Gallery", softWrap = false)
                 }
-            }) { Text("Auto-find") }
-            Spacer(Modifier.padding(horizontal = 4.dp))
-            OutlinedButton(onClick = { removeCover = true; coverBytes = null }) { Text("Remove") }
-        }
-
-        Spacer(Modifier.height(18.dp))
-        Text("Lyrics in this file", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-        val list = lyrics
-        if (list == null) {
-            Text("Loading…", color = Color.Gray)
-        } else if (list.isEmpty()) {
-            Text("None embedded yet.", color = Color.Gray, fontSize = 13.sp)
-        } else {
-            list.forEach { entry ->
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 6.dp)
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text(lyricsLabel(entry), color = Color.White, fontSize = 14.sp)
-                        Text(
-                            entry.text.lines().firstOrNull() ?: "",
-                            color = Color.Gray, fontSize = 12.sp, maxLines = 1
-                        )
-                    }
-                    TextButton(onClick = { editing = entry }) { Text("Edit") }
-                    TextButton(onClick = {
-                        lyrics = list.filter { it !== entry }
-                    }) { Text("Delete", color = Color(0xFFCC6666)) }
-                }
+                Spacer(Modifier.width(8.dp))
+                OutlinedButton(
+                    onClick = {
+                        busy = "Looking up cover…"
+                        scope.launch {
+                            val found = withContext(Dispatchers.IO) {
+                                Lookup.cover(artist.trim(), title.trim())
+                            }
+                            busy = ""
+                            if (found != null) {
+                                coverBytes = found
+                                removeCover = false
+                                toast("Cover found — save to embed it")
+                            } else {
+                                toast("No cover found online — pick one from your gallery")
+                            }
+                        }
+                    },
+                    modifier = Modifier.weight(1f)
+                ) { Text("Auto-find", softWrap = false) }
+                Spacer(Modifier.width(8.dp))
+                OutlinedButton(
+                    onClick = { removeCover = true; coverBytes = null },
+                    modifier = Modifier.weight(1f)
+                ) { Text("Remove", softWrap = false) }
             }
         }
-        Row {
-            OutlinedButton(onClick = { adding = true }) { Text("Add manually") }
-            Spacer(Modifier.padding(horizontal = 4.dp))
-            OutlinedButton(onClick = {
-                busy = "Looking up lyrics…"
-                scope.launch {
-                    val found = withContext(Dispatchers.IO) {
-                        Lookup.lyrics(artist.trim(), title.trim(), (track.durationMs / 1000).toInt())
-                    }
-                    busy = ""
-                    if (found != null) {
-                        val entry = Id3.Lyrics("eng", "", found)
-                        lyrics = (lyrics ?: emptyList()) + entry
-                        toast("Lyrics found — check them, then save")
-                    } else {
-                        toast("Not found online — that's what Add manually is for")
+
+        FixerCard("Lyrics in this file") {
+            val list = lyrics
+            if (list == null) {
+                Text("Loading…", color = Tokens.TextMuted)
+            } else if (list.isEmpty()) {
+                Text("None embedded yet.", color = Tokens.TextMuted, fontSize = 13.sp)
+            } else {
+                list.forEach { entry ->
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 6.dp)
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(lyricsLabel(entry), color = Tokens.TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                            Text(
+                                entry.text.lines().firstOrNull() ?: "",
+                                color = Tokens.TextMuted, fontSize = 12.sp, maxLines = 1
+                            )
+                        }
+                        TextButton(onClick = { editing = entry }) { Text("Edit") }
+                        TextButton(onClick = {
+                            lyrics = list.filter { it !== entry }
+                        }) { Text("Delete", color = Tokens.Danger) }
                     }
                 }
-            }) { Text("Auto-lookup") }
+            }
+            Spacer(Modifier.height(10.dp))
+            Row {
+                OutlinedButton(onClick = { adding = true }, modifier = Modifier.weight(1f)) {
+                    Text("Add manually", softWrap = false)
+                }
+                Spacer(Modifier.width(8.dp))
+                OutlinedButton(
+                    onClick = {
+                        busy = "Looking up lyrics…"
+                        scope.launch {
+                            val found = withContext(Dispatchers.IO) {
+                                Lookup.lyrics(artist.trim(), title.trim(), (track.durationMs / 1000).toInt())
+                            }
+                            busy = ""
+                            if (found != null) {
+                                val entry = Id3.Lyrics("eng", "", found)
+                                lyrics = (lyrics ?: emptyList()) + entry
+                                toast("Lyrics found — check them, then save")
+                            } else {
+                                toast("Not found online — that's what Add manually is for")
+                            }
+                        }
+                    },
+                    modifier = Modifier.weight(1f)
+                ) { Text("Auto-lookup", softWrap = false) }
+            }
         }
 
-        Spacer(Modifier.height(22.dp))
+        Spacer(Modifier.height(20.dp))
         Button(
             onClick = { save() },
-            colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = Color.Black),
-            modifier = Modifier.fillMaxWidth()
-        ) { Text("Save into the file") }
+            colors = ButtonDefaults.buttonColors(containerColor = Tokens.TextPrimary, contentColor = Tokens.Bg),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(52.dp)
+        ) { Text("Save into the file", fontSize = 16.sp, fontWeight = FontWeight.SemiBold) }
         if (busy.isNotEmpty()) {
-            Text(busy, color = Color.Gray, fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp))
+            Text(busy, color = Tokens.TextMuted, fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp))
         }
         Text(
             "Saving rewrites the file's tag in place. The song itself is never re-encoded.",
-            color = Color.DarkGray, fontSize = 11.sp, modifier = Modifier.padding(vertical = 12.dp)
+            color = Tokens.TextMuted, fontSize = 11.sp, modifier = Modifier.padding(vertical = 12.dp)
         )
     }
 
@@ -274,6 +351,22 @@ fun FixerScreen(track: Track, onBack: () -> Unit, onSaved: () -> Unit) {
 }
 
 @Composable
+private fun FixerCard(title: String, content: @Composable () -> Unit) {
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(vertical = 6.dp)
+            .clip(Tokens.CardShape)
+            .background(Tokens.Surface)
+            .padding(16.dp)
+    ) {
+        Text(title, color = Tokens.TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+        Spacer(Modifier.height(10.dp))
+        content()
+    }
+}
+
+@Composable
 private fun TagField(label: String, value: String, onChange: (String) -> Unit) {
     OutlinedTextField(
         value = value,
@@ -281,12 +374,12 @@ private fun TagField(label: String, value: String, onChange: (String) -> Unit) {
         label = { Text(label) },
         singleLine = true,
         colors = TextFieldDefaults.colors(
-            focusedContainerColor = Color(0xFF141416),
-            unfocusedContainerColor = Color(0xFF141416),
-            focusedTextColor = Color.White,
-            unfocusedTextColor = Color.White,
-            focusedLabelColor = Color.White,
-            unfocusedLabelColor = Color.Gray
+            focusedContainerColor = Tokens.SurfaceHigh,
+            unfocusedContainerColor = Tokens.SurfaceHigh,
+            focusedTextColor = Tokens.TextPrimary,
+            unfocusedTextColor = Tokens.TextPrimary,
+            focusedLabelColor = Tokens.TextPrimary,
+            unfocusedLabelColor = Tokens.TextMuted
         ),
         modifier = Modifier
             .fillMaxWidth()

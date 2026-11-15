@@ -32,7 +32,17 @@ object Library {
 
     fun scan(context: Context): List<Track> {
         val out = mutableListOf<Track>()
-        val uri = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+        // every external volume: internal storage AND the SD card
+        val uris = mutableListOf<android.net.Uri>()
+        if (android.os.Build.VERSION.SDK_INT >= 30) {
+            try {
+                for (vol in MediaStore.getExternalVolumeNames(context)) {
+                    uris.add(MediaStore.Audio.Media.getContentUri(vol))
+                }
+            } catch (e: Exception) {
+            }
+        }
+        if (uris.isEmpty()) uris.add(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI)
         val proj = arrayOf(
             MediaStore.Audio.Media.DATA,
             MediaStore.Audio.Media.TITLE,
@@ -40,8 +50,10 @@ object Library {
             MediaStore.Audio.Media.ALBUM,
             MediaStore.Audio.Media.DURATION
         )
-        try {
-            context.contentResolver.query(uri, proj, null, null, null)?.use { c ->
+        val seenPaths = mutableSetOf<String>()
+        for (uri in uris) {
+            try {
+                context.contentResolver.query(uri, proj, null, null, null)?.use { c ->
                 val iPath = c.getColumnIndexOrThrow(MediaStore.Audio.Media.DATA)
                 val iTitle = c.getColumnIndexOrThrow(MediaStore.Audio.Media.TITLE)
                 val iArtist = c.getColumnIndexOrThrow(MediaStore.Audio.Media.ARTIST)
@@ -49,6 +61,7 @@ object Library {
                 val iDur = c.getColumnIndexOrThrow(MediaStore.Audio.Media.DURATION)
                 while (c.moveToNext()) {
                     val path = c.getString(iPath) ?: continue
+                    if (!seenPaths.add(path)) continue
                     if (!File(path).exists()) continue
                     var title = c.getString(iTitle)?.takeIf { it.isNotBlank() }
                     var artist = c.getString(iArtist)?.takeIf { it.isNotBlank() && it != "<unknown>" }
@@ -70,13 +83,35 @@ object Library {
                         )
                     )
                 }
+                }
+            } catch (e: Exception) {
+                // volume unavailable — keep scanning the others
             }
-        } catch (e: Exception) {
-            // MediaStore unavailable (permission not granted yet) — empty library
         }
-        val sorted = out.sortedBy { it.title.lowercase() }
+        // folder-scoped mode: only one folder tree belongs in the library
+        val prefs = context.getSharedPreferences("library", Context.MODE_PRIVATE)
+        val filtered = if (prefs.getString("folder_mode", "all") == "folder") {
+            val prefix = prefs.getString("folder_path", "") ?: ""
+            if (prefix.isNotBlank()) out.filter { it.path.startsWith(prefix) } else out
+        } else out
+        val sorted = filtered.sortedBy { it.title.lowercase() }
         tracks = sorted
         return sorted
+    }
+
+    /** Filesystem path for a document-tree URI (primary volume or an SD card volume). */
+    fun pathFromTreeUri(uri: android.net.Uri): String? {
+        val docId = try {
+            android.provider.DocumentsContract.getTreeDocumentId(uri)
+        } catch (e: Exception) {
+            return null
+        }
+        val sep = docId.indexOf(':')
+        if (sep < 0) return null
+        val volume = docId.substring(0, sep)
+        val rest = docId.substring(sep + 1).trim('/')
+        val base = if (volume == "primary") "/storage/emulated/0" else "/storage/$volume"
+        return if (rest.isEmpty()) "$base/" else "$base/$rest/"
     }
 
     /** Embedded cover bytes for a track, straight from the file (never MediaStore's thumbnail). */

@@ -21,9 +21,11 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Album
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.filled.Lens
 import androidx.compose.material.icons.filled.Lyrics
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
@@ -105,6 +107,13 @@ fun NowPlayingScreen(actions: NowPlayingActions, onBack: () -> Unit) {
                 return
             }
             var showLyrics by remember(track.path) { mutableStateOf(false) }
+            val context = androidx.compose.ui.platform.LocalContext.current
+            var boxMode by remember {
+                mutableStateOf(
+                    context.getSharedPreferences("ui", android.content.Context.MODE_PRIVATE)
+                        .getBoolean("box_mode", false)
+                )
+            }
             Column(
                 Modifier
                     .weight(1f)
@@ -119,28 +128,40 @@ fun NowPlayingScreen(actions: NowPlayingActions, onBack: () -> Unit) {
                     animationSpec = infiniteRepeatable(tween(14000, easing = LinearEasing)),
                     label = "angle"
                 )
-                Box(
-                    Modifier
-                        .size(252.dp)
-                        .clip(CircleShape)
-                        .background(Tokens.Surface)
-                        .border(2.dp, Color.White.copy(alpha = 0.25f), CircleShape),
-                    contentAlignment = Alignment.Center
-                ) {
+                // the cover claims the empty space when lyrics are closed
+                val coverSize by androidx.compose.animation.core.animateDpAsState(
+                    targetValue = if (showLyrics) 168.dp else 304.dp,
+                    label = "coverSize"
+                )
+                if (boxMode) {
                     CoverImage(
-                        track, 252.dp, rounded = false,
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .rotate(if (PlayerState.isPlaying) angle else 0f)
+                        track, coverSize,
+                        modifier = Modifier.clip(androidx.compose.foundation.shape.RoundedCornerShape(24.dp))
                     )
-                    // spindle hole, like a real record
+                } else {
                     Box(
                         Modifier
-                            .size(26.dp)
+                            .size(coverSize)
                             .clip(CircleShape)
-                            .background(Tokens.Bg)
-                            .border(1.5.dp, Color.White.copy(alpha = 0.35f), CircleShape)
-                    )
+                            .background(Tokens.Surface)
+                            .border(2.dp, Color.White.copy(alpha = 0.25f), CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        CoverImage(
+                            track, coverSize, rounded = false,
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .rotate(if (PlayerState.isPlaying) angle else 0f)
+                        )
+                        // spindle hole, like a real record
+                        Box(
+                            Modifier
+                                .size(26.dp)
+                                .clip(CircleShape)
+                                .background(Tokens.Bg)
+                                .border(1.5.dp, Color.White.copy(alpha = 0.35f), CircleShape)
+                        )
+                    }
                 }
                 Spacer(Modifier.height(22.dp))
                 Text(
@@ -222,10 +243,10 @@ fun NowPlayingScreen(actions: NowPlayingActions, onBack: () -> Unit) {
                         )
                     }
                 }
-                Spacer(Modifier.height(10.dp))
+                Spacer(Modifier.height(12.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     ActionChip(
-                        icon = { Icon(Icons.Filled.Lyrics, contentDescription = null, tint = Tokens.TextPrimary, modifier = Modifier.size(18.dp)) },
+                        icon = { Icon(Icons.Filled.Lyrics, contentDescription = null, tint = Tokens.TextPrimary, modifier = Modifier.size(20.dp)) },
                         label = if (showLyrics) "Hide lyrics" else "Lyrics",
                         onClick = { showLyrics = !showLyrics }
                     )
@@ -233,20 +254,34 @@ fun NowPlayingScreen(actions: NowPlayingActions, onBack: () -> Unit) {
                         icon = {
                             Icon(
                                 if (actions.isFavorite(track)) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
-                                contentDescription = null, tint = Tokens.TextPrimary, modifier = Modifier.size(18.dp)
+                                contentDescription = null, tint = Tokens.TextPrimary, modifier = Modifier.size(20.dp)
                             )
                         },
                         label = "Favorite",
                         onClick = { actions.toggleFavorite(track) }
                     )
                     ActionChip(
-                        icon = { Icon(Icons.Filled.Edit, contentDescription = null, tint = Tokens.TextPrimary, modifier = Modifier.size(18.dp)) },
+                        icon = { Icon(Icons.Filled.Edit, contentDescription = null, tint = Tokens.TextPrimary, modifier = Modifier.size(20.dp)) },
                         label = "Fix file",
                         onClick = { actions.openFixer(track) }
                     )
+                    ActionChip(
+                        icon = {
+                            Icon(
+                                if (boxMode) Icons.Filled.Lens else Icons.Filled.Album,
+                                contentDescription = null, tint = Tokens.TextPrimary, modifier = Modifier.size(20.dp)
+                            )
+                        },
+                        label = if (boxMode) "Disc" else "Box",
+                        onClick = {
+                            boxMode = !boxMode
+                            context.getSharedPreferences("ui", android.content.Context.MODE_PRIVATE)
+                                .edit().putBoolean("box_mode", boxMode).apply()
+                        }
+                    )
                     if (PlayerState.sleepMinutesLeft > 0) {
                         ActionChip(
-                            icon = { Icon(Icons.Filled.Timer, contentDescription = null, tint = Tokens.TextPrimary, modifier = Modifier.size(18.dp)) },
+                            icon = { Icon(Icons.Filled.Timer, contentDescription = null, tint = Tokens.TextPrimary, modifier = Modifier.size(20.dp)) },
                             label = "${PlayerState.sleepMinutesLeft}m",
                             onClick = { }
                         )
@@ -264,14 +299,14 @@ private fun ActionChip(icon: @Composable () -> Unit, label: String, onClick: () 
         Modifier
             .padding(horizontal = 5.dp)
             .clip(CircleShape)
-            .background(Color.White.copy(alpha = 0.10f))
+            .background(Color.White.copy(alpha = 0.12f))
             .clickable { onClick() }
-            .padding(horizontal = 12.dp, vertical = 7.dp),
+            .padding(horizontal = 16.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         icon()
-        Spacer(Modifier.size(6.dp))
-        Text(label, color = Tokens.TextPrimary, fontSize = 13.sp)
+        Spacer(Modifier.size(7.dp))
+        Text(label, color = Tokens.TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
     }
 }
 
