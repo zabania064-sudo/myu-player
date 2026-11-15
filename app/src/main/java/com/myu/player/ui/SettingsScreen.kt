@@ -177,9 +177,12 @@ fun SettingsScreen(onBack: () -> Unit, onRescan: () -> Unit) {
 
 @Composable
 private fun SectionTitle(text: String) {
-    Spacer(Modifier.height(20.dp))
-    Text(text, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-    Spacer(Modifier.height(6.dp))
+    Spacer(Modifier.height(22.dp))
+    Text(
+        text.uppercase(), color = Color(0xFF7A7A85), fontSize = 12.sp,
+        fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp
+    )
+    Spacer(Modifier.height(8.dp))
 }
 
 @Composable

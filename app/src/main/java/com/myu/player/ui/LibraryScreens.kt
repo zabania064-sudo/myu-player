@@ -1,21 +1,34 @@
 package com.myu.player.ui
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.QueueMusic
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material3.AlertDialog
@@ -34,7 +47,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -65,35 +78,47 @@ fun TrackRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 3.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(if (isCurrent) Tokens.SurfaceHigh else Tokens.Bg)
             .clickable { onClick() }
-            .padding(horizontal = 12.dp, vertical = 8.dp),
+            .padding(horizontal = 10.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        CoverImage(track, 48.dp)
+        CoverImage(track, 52.dp)
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Text(
                 track.title,
-                color = if (isCurrent) Color.White else Color(0xFFE8E8E8),
+                color = Tokens.TextPrimary,
                 fontSize = 15.sp,
-                fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal,
+                fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
                 maxLines = 1
             )
             Text(
-                "${track.artist} · ${formatTime(track.durationMs)}",
-                color = Color.Gray, fontSize = 12.sp, maxLines = 1
+                track.artist,
+                color = Tokens.TextMuted, fontSize = 13.sp, maxLines = 1
             )
         }
-        IconButton(onClick = onToggleFavorite) {
+        if (isCurrent && PlayerState.isPlaying) {
+            Icon(
+                Icons.Filled.PlayArrow, contentDescription = "Now playing",
+                tint = Tokens.TextPrimary, modifier = Modifier.size(18.dp)
+            )
+            Spacer(Modifier.width(4.dp))
+        }
+        Text(formatTime(track.durationMs), color = Tokens.TextMuted, fontSize = 12.sp)
+        IconButton(onClick = onToggleFavorite, modifier = Modifier.size(40.dp)) {
             Icon(
                 if (isFavorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
                 contentDescription = "Favorite",
-                tint = if (isFavorite) Color.White else Color.Gray
+                tint = if (isFavorite) Tokens.TextPrimary else Tokens.TextMuted,
+                modifier = Modifier.size(20.dp)
             )
         }
         Box {
-            IconButton(onClick = { menu = true }) {
-                Icon(Icons.Filled.MoreVert, contentDescription = "More", tint = Color.Gray)
+            IconButton(onClick = { menu = true }, modifier = Modifier.size(40.dp)) {
+                Icon(Icons.Filled.MoreVert, contentDescription = "More", tint = Tokens.TextMuted)
             }
             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                 DropdownMenuItem(
@@ -142,55 +167,62 @@ fun TracksTab(actions: LibraryActions, favorites: Set<String>, onFavorites: (Set
             (query.isBlank() || it.title.contains(query, true) || it.artist.contains(query, true))
     }
     Column(Modifier.fillMaxSize()) {
+        OutlinedTextField(
+            value = query,
+            onValueChange = { query = it },
+            placeholder = { Text("Search your library", color = Tokens.TextMuted) },
+            leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null, tint = Tokens.TextMuted) },
+            trailingIcon = {
+                IconButton(onClick = { favOnly = !favOnly }) {
+                    Icon(
+                        if (favOnly) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
+                        contentDescription = "Favorites only",
+                        tint = if (favOnly) Tokens.TextPrimary else Tokens.TextMuted
+                    )
+                }
+            },
+            singleLine = true,
+            shape = RoundedCornerShape(28.dp),
+            colors = TextFieldDefaults.colors(
+                focusedContainerColor = Tokens.Surface,
+                unfocusedContainerColor = Tokens.Surface,
+                focusedTextColor = Tokens.TextPrimary,
+                unfocusedTextColor = Tokens.TextPrimary,
+                focusedIndicatorColor = androidx.compose.ui.graphics.Color.Transparent,
+                unfocusedIndicatorColor = androidx.compose.ui.graphics.Color.Transparent
+            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 10.dp)
+        )
         Row(
             Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            OutlinedTextField(
-                value = query,
-                onValueChange = { query = it },
-                placeholder = { Text("Search tracks", color = Color.Gray) },
-                leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null, tint = Color.Gray) },
-                singleLine = true,
-                colors = TextFieldDefaults.colors(
-                    focusedContainerColor = Color(0xFF141416),
-                    unfocusedContainerColor = Color(0xFF141416),
-                    focusedTextColor = Color.White,
-                    unfocusedTextColor = Color.White
-                ),
-                modifier = Modifier.weight(1f)
-            )
-            IconButton(onClick = { favOnly = !favOnly }) {
-                Icon(
-                    if (favOnly) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
-                    contentDescription = "Favorites only",
-                    tint = if (favOnly) Color.White else Color.Gray
-                )
-            }
-        }
-        Row(
-            Modifier
-                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .clip(RoundedCornerShape(28.dp))
+                .background(Tokens.TextPrimary)
                 .clickable { if (shown.isNotEmpty()) actions.playQueue(shown.shuffled(), 0) }
-                .padding(horizontal = 16.dp, vertical = 10.dp),
+                .padding(horizontal = 18.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Icon(Icons.Filled.Shuffle, contentDescription = null, tint = Color.White)
+            Icon(Icons.Filled.Shuffle, contentDescription = null, tint = Tokens.Bg, modifier = Modifier.size(20.dp))
             Spacer(Modifier.width(10.dp))
-            Text("Shuffle · ${shown.size} track(s)", color = Color.White, fontSize = 15.sp)
+            Text(
+                "Shuffle · ${shown.size} tracks",
+                color = Tokens.Bg, fontSize = 15.sp, fontWeight = FontWeight.SemiBold
+            )
         }
+        Spacer(Modifier.height(8.dp))
         if (shown.isEmpty()) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text(
-                    if (all.isEmpty()) "No tracks found yet.\nGrant audio access, then rescan in Settings."
-                    else "Nothing matches.",
-                    color = Color.Gray, fontSize = 14.sp
-                )
-            }
+            EmptyState(
+                if (all.isEmpty()) "No tracks found yet.\nGrant audio access, then rescan in Settings."
+                else "Nothing matches."
+            )
         } else {
-            LazyColumn(Modifier.fillMaxSize()) {
+            LazyColumn(
+                Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(bottom = 12.dp)
+            ) {
                 items(shown, key = { it.path }) { track ->
                     TrackRow(
                         track = track,
@@ -211,6 +243,13 @@ fun TracksTab(actions: LibraryActions, favorites: Set<String>, onFavorites: (Set
 }
 
 @Composable
+private fun EmptyState(text: String) {
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        Text(text, color = Tokens.TextMuted, fontSize = 14.sp)
+    }
+}
+
+@Composable
 private fun GroupTab(
     groups: Map<String, List<Track>>,
     emptyText: String,
@@ -223,12 +262,20 @@ private fun GroupTab(
     if (current != null) {
         val list = groups[current] ?: emptyList()
         Column(Modifier.fillMaxSize()) {
-            TextButton(onClick = { open = null }) { Text("‹ All", color = Color.White) }
-            Text(
-                current, color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
-            )
-            LazyColumn(Modifier.fillMaxSize()) {
+            TextButton(onClick = { open = null }) { Text("‹ All", color = Tokens.TextPrimary) }
+            Row(
+                Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (list.isNotEmpty()) CoverImage(list.first(), 56.dp)
+                Spacer(Modifier.width(12.dp))
+                Column {
+                    Text(current, color = Tokens.TextPrimary, fontSize = 19.sp, fontWeight = FontWeight.Bold, maxLines = 2)
+                    Text("${list.size} tracks", color = Tokens.TextMuted, fontSize = 13.sp)
+                }
+            }
+            Spacer(Modifier.height(6.dp))
+            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 12.dp)) {
                 items(list, key = { it.path }) { track ->
                     TrackRow(
                         track = track,
@@ -248,27 +295,28 @@ private fun GroupTab(
         return
     }
     if (groups.isEmpty()) {
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            Text(emptyText, color = Color.Gray, fontSize = 14.sp)
-        }
+        EmptyState(emptyText)
         return
     }
-    LazyColumn(Modifier.fillMaxSize()) {
-        items(groups.entries.sortedBy { it.key.lowercase() }.toList(), key = { it.key }) { (name, list) ->
-            Row(
+    LazyVerticalGrid(
+        columns = GridCells.Fixed(2),
+        contentPadding = PaddingValues(16.dp),
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+        modifier = Modifier.fillMaxSize()
+    ) {
+        gridItems(groups.entries.sortedBy { it.key.lowercase() }.toList(), key = { it.key }) { (name, list) ->
+            Column(
                 Modifier
-                    .fillMaxWidth()
+                    .clip(Tokens.CardShape)
+                    .background(Tokens.Surface)
                     .clickable { open = name }
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically
+                    .padding(12.dp)
             ) {
-                CoverImage(list.first(), 48.dp)
-                Spacer(Modifier.width(12.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(name, color = Color.White, fontSize = 15.sp, maxLines = 1)
-                    Text("${list.size} track(s)", color = Color.Gray, fontSize = 12.sp)
-                }
-                Icon(Icons.Filled.PlayArrow, contentDescription = null, tint = Color.Gray)
+                CoverImage(list.first(), 132.dp)
+                Spacer(Modifier.height(10.dp))
+                Text(name, color = Tokens.TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                Text("${list.size} tracks", color = Tokens.TextMuted, fontSize = 12.sp)
             }
         }
     }
@@ -301,17 +349,15 @@ fun PlaylistsTab(actions: LibraryActions, favorites: Set<String>, onFavorites: (
     if (openList != null) {
         val tracks = openList.paths.mapNotNull { byPath[it] }
         Column(Modifier.fillMaxSize()) {
-            TextButton(onClick = { openName = null }) { Text("‹ Playlists", color = Color.White) }
+            TextButton(onClick = { openName = null }) { Text("‹ Playlists", color = Tokens.TextPrimary) }
             Text(
-                openList.name, color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold,
+                openList.name, color = Tokens.TextPrimary, fontSize = 19.sp, fontWeight = FontWeight.Bold,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
             )
             if (tracks.isEmpty()) {
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Text("Empty — add tracks from any list's ⋮ menu.", color = Color.Gray, fontSize = 14.sp)
-                }
+                EmptyState("Empty — add tracks from any list's ⋮ menu.")
             } else {
-                LazyColumn(Modifier.fillMaxSize()) {
+                LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 12.dp)) {
                     items(tracks, key = { it.path }) { track ->
                         TrackRow(
                             track = track,
@@ -333,31 +379,55 @@ fun PlaylistsTab(actions: LibraryActions, favorites: Set<String>, onFavorites: (
     }
 
     Column(Modifier.fillMaxSize()) {
-        TextButton(onClick = { creating = true }) {
-            Text("+ New playlist", color = Color.White, fontSize = 15.sp)
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .padding(16.dp)
+                .clip(RoundedCornerShape(28.dp))
+                .background(Tokens.SurfaceHigh)
+                .clickable { creating = true }
+                .padding(horizontal = 18.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(Icons.Filled.Add, contentDescription = null, tint = Tokens.TextPrimary, modifier = Modifier.size(20.dp))
+            Spacer(Modifier.width(10.dp))
+            Text("New playlist", color = Tokens.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
         }
         if (lists.isEmpty()) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text("The playlists you create will be here.\nYours only — no recommendations.", color = Color.Gray, fontSize = 14.sp)
-            }
+            EmptyState("The playlists you create will be here.\nYours only — no recommendations.")
         } else {
-            LazyColumn(Modifier.fillMaxSize()) {
+            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 12.dp)) {
                 items(lists, key = { it.name }) { pl ->
                     Row(
                         Modifier
                             .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 3.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(Tokens.Surface)
                             .clickable { openName = pl.name }
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column(Modifier.weight(1f)) {
-                            Text(pl.name, color = Color.White, fontSize = 15.sp)
-                            Text("${pl.paths.size} track(s)", color = Color.Gray, fontSize = 12.sp)
+                        Box(
+                            Modifier
+                                .size(52.dp)
+                                .clip(Tokens.ThumbShape)
+                                .background(Tokens.SurfaceHighest),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Filled.QueueMusic, contentDescription = null, tint = Tokens.TextSecondary)
                         }
-                        TextButton(onClick = {
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(pl.name, color = Tokens.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                            Text("${pl.paths.size} tracks", color = Tokens.TextMuted, fontSize = 13.sp)
+                        }
+                        IconButton(onClick = {
                             lists = lists.filter { it.name != pl.name }
                             actions.store.setPlaylists(lists)
-                        }) { Text("Delete", color = Color.Gray) }
+                        }) {
+                            Icon(Icons.Filled.Delete, contentDescription = "Delete playlist", tint = Tokens.TextMuted)
+                        }
                     }
                 }
             }

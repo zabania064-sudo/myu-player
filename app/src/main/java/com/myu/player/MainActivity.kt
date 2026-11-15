@@ -21,9 +21,16 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Album
+import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.QueueMusic
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material3.Icon
@@ -198,15 +205,31 @@ fun MusicApp() {
                     Row(
                         Modifier
                             .fillMaxWidth()
-                            .padding(start = 16.dp, top = 16.dp, end = 8.dp),
+                            .padding(start = 20.dp, top = 20.dp, end = 12.dp, bottom = 4.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            "Music", color = Color.White, fontSize = 28.sp,
-                            fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f)
-                        )
-                        IconButton(onClick = { screen = Screen.Settings }) {
-                            Icon(Icons.Filled.Settings, contentDescription = "Settings", tint = Color.White)
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                "Music", color = Color.White, fontSize = 28.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                "${Library.tracks.size} tracks · built by Myu 🔷",
+                                color = Color(0xFF7A7A85), fontSize = 12.sp
+                            )
+                        }
+                        Box(
+                            Modifier
+                                .size(42.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xFF1F1F26))
+                                .clickable { screen = Screen.Settings },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                Icons.Filled.Settings, contentDescription = "Settings",
+                                tint = Color.White, modifier = Modifier.size(21.dp)
+                            )
                         }
                     }
                     TabRow(
@@ -218,17 +241,30 @@ fun MusicApp() {
                                 modifier = Modifier.tabIndicatorOffset(positions[tab]),
                                 color = Color.White
                             )
-                        }
+                        },
+                        divider = { }
                     ) {
+                        val icons = listOf(
+                            Icons.Filled.MusicNote, Icons.Filled.Album, Icons.Filled.QueueMusic,
+                            Icons.Filled.Person, Icons.Filled.Folder
+                        )
                         TABS.forEachIndexed { i, name ->
                             Tab(
                                 selected = tab == i,
                                 onClick = { tab = i },
                                 text = {
-                                    Text(
-                                        name, fontSize = 13.sp,
-                                        color = if (tab == i) Color.White else Color.Gray
-                                    )
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(
+                                            icons[i], contentDescription = null,
+                                            tint = if (tab == i) Color.White else Color(0xFF7A7A85),
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(Modifier.width(5.dp))
+                                        Text(
+                                            name, fontSize = 13.sp,
+                                            color = if (tab == i) Color.White else Color(0xFF7A7A85)
+                                        )
+                                    }
                                 }
                             )
                         }
@@ -281,29 +317,52 @@ fun MusicApp() {
 @Composable
 private fun MiniPlayer(onOpen: () -> Unit, onToggle: () -> Unit, onNext: () -> Unit) {
     val track = PlayerState.current ?: return
-    Row(
+    val dur = if (PlayerState.durationMs > 0) PlayerState.durationMs else track.durationMs
+    val frac = if (dur > 0) (PlayerState.positionMs.toFloat() / dur).coerceIn(0f, 1f) else 0f
+    Column(
         Modifier
             .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 8.dp)
-            .background(Color(0xFF1E1E22))
+            .padding(horizontal = 12.dp, vertical = 10.dp)
+            .clip(RoundedCornerShape(18.dp))
+            .background(Color(0xFF1F1F26))
             .clickable { onOpen() }
-            .padding(10.dp),
-        verticalAlignment = Alignment.CenterVertically
     ) {
-        CoverImage(track, 44.dp, modifier = Modifier.clip(CircleShape))
-        Spacer(Modifier.width(12.dp))
-        Column(Modifier.weight(1f)) {
-            Text(track.title, color = Color.White, fontSize = 14.sp, maxLines = 1)
-            Text(track.artist, color = Color.Gray, fontSize = 12.sp, maxLines = 1)
-        }
-        IconButton(onClick = onToggle) {
-            Icon(
-                if (PlayerState.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                contentDescription = "Play or pause", tint = Color.White
+        // progress hairline
+        Box(Modifier.fillMaxWidth().height(3.dp).background(Color(0xFF2A2A33))) {
+            Box(
+                Modifier
+                    .fillMaxWidth(frac)
+                    .height(3.dp)
+                    .background(Color.White)
             )
         }
-        IconButton(onClick = onNext) {
-            Icon(Icons.Filled.SkipNext, contentDescription = "Next", tint = Color.White)
+        Row(
+            Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            CoverImage(track, 46.dp, modifier = Modifier.clip(CircleShape))
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(track.title, color = Color.White, fontSize = 14.sp, maxLines = 1, fontWeight = FontWeight.Medium)
+                Text(track.artist, color = Color(0xFF7A7A85), fontSize = 12.sp, maxLines = 1)
+            }
+            Box(
+                Modifier
+                    .size(42.dp)
+                    .clip(CircleShape)
+                    .background(Color.White)
+                    .clickable { onToggle() },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    if (PlayerState.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                    contentDescription = "Play or pause", tint = Color.Black,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+            IconButton(onClick = onNext) {
+                Icon(Icons.Filled.SkipNext, contentDescription = "Next", tint = Color.White)
+            }
         }
     }
 }

@@ -6,6 +6,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material3.Icon
@@ -17,6 +18,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
@@ -27,6 +29,25 @@ import com.myu.player.core.Track
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.util.concurrent.ConcurrentHashMap
+
+/**
+ * Design tokens — OLED monochrome system (Grimm's aesthetic):
+ * true-black background, stepped elevated surfaces, white primary,
+ * one muted gray for secondary text. Color comes from cover art only.
+ */
+object Tokens {
+    val Bg = Color(0xFF000000)
+    val Surface = Color(0xFF16161B)
+    val SurfaceHigh = Color(0xFF1F1F26)
+    val SurfaceHighest = Color(0xFF2A2A33)
+    val Border = Color(0xFF26262E)
+    val TextPrimary = Color(0xFFFFFFFF)
+    val TextSecondary = Color(0xFFB8B8C0)
+    val TextMuted = Color(0xFF7A7A85)
+    val Danger = Color(0xFFE06565)
+    val CardShape = RoundedCornerShape(16.dp)
+    val ThumbShape = RoundedCornerShape(12.dp)
+}
 
 object CoverCache {
     private val cache = ConcurrentHashMap<String, Bitmap>()
@@ -57,26 +78,30 @@ object CoverCache {
 }
 
 @Composable
-fun CoverImage(track: Track, size: Dp, modifier: Modifier = Modifier) {
+fun CoverImage(track: Track, size: Dp, modifier: Modifier = Modifier, rounded: Boolean = true) {
     var bmp by remember(track.path) { mutableStateOf(CoverCache.get(track.path)) }
     LaunchedEffect(track.path) {
         if (bmp == null) bmp = CoverCache.load(track)
     }
+    val shape = if (rounded) Tokens.ThumbShape else RoundedCornerShape(0.dp)
     if (bmp != null) {
         Image(
             bitmap = bmp!!.asImageBitmap(),
             contentDescription = null,
             contentScale = ContentScale.Crop,
-            modifier = modifier.size(size)
+            modifier = modifier
+                .size(size)
+                .clip(shape)
         )
     } else {
         Box(
             modifier = modifier
                 .size(size)
-                .background(Color(0xFF26262B)),
+                .clip(shape)
+                .background(Tokens.SurfaceHigh),
             contentAlignment = Alignment.Center
         ) {
-            Icon(Icons.Filled.MusicNote, contentDescription = null, tint = Color.Gray)
+            Icon(Icons.Filled.MusicNote, contentDescription = null, tint = Tokens.TextMuted)
         }
     }
 }

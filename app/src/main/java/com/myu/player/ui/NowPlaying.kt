@@ -6,6 +6,8 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -22,6 +24,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.filled.Lyrics
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Repeat
@@ -29,6 +32,7 @@ import androidx.compose.material.icons.filled.RepeatOne
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
+import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Slider
@@ -50,7 +54,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.myu.player.core.Id3
@@ -73,131 +79,199 @@ class NowPlayingActions(
 @Composable
 fun NowPlayingScreen(actions: NowPlayingActions, onBack: () -> Unit) {
     val track = PlayerState.current
-    Column(
-        Modifier
-            .fillMaxSize()
-            .background(Color.Black)
-    ) {
-        TextButton(onClick = onBack) { Text("‹ Library", color = Color.White) }
-        if (track == null) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text("Nothing playing.", color = Color.Gray)
-            }
-            return
-        }
-        var showLyrics by remember(track.path) { mutableStateOf(false) }
-        Column(
-            Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .padding(horizontal = 24.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            Spacer(Modifier.height(12.dp))
-            // spinning-disc cover, like his widget reference
-            val spin = rememberInfiniteTransition(label = "spin")
-            val angle by spin.animateFloat(
-                initialValue = 0f, targetValue = 360f,
-                animationSpec = infiniteRepeatable(tween(14000, easing = LinearEasing)),
-                label = "angle"
+    Box(Modifier.fillMaxSize().background(Tokens.Bg)) {
+        if (track != null) {
+            // ambient backdrop: the cover, blurred and darkened
+            CoverImage(
+                track, 800.dp, rounded = false,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        renderEffect = androidx.compose.ui.graphics.BlurEffect(64f, 64f)
+                    }
             )
             Box(
                 Modifier
-                    .size(240.dp)
-                    .clip(CircleShape)
-                    .background(Color(0xFF1A1A1E)),
-                contentAlignment = Alignment.Center
-            ) {
-                CoverImage(
-                    track, 240.dp,
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .rotate(if (PlayerState.isPlaying) angle else 0f)
-                )
-            }
-            Spacer(Modifier.height(20.dp))
-            Text(track.title, color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold, maxLines = 2)
-            Text(track.artist, color = Color.Gray, fontSize = 15.sp, maxLines = 1)
-            Spacer(Modifier.height(8.dp))
-            if (showLyrics) {
-                LyricsPanel(track, Modifier.weight(1f))
-            } else {
-                Spacer(Modifier.weight(1f))
-            }
-            // seek
-            val dur = if (PlayerState.durationMs > 0) PlayerState.durationMs else track.durationMs
-            var scrub by remember { mutableStateOf<Float?>(null) }
-            Slider(
-                value = scrub ?: if (dur > 0) PlayerState.positionMs.toFloat() / dur else 0f,
-                onValueChange = { scrub = it },
-                onValueChangeFinished = {
-                    scrub?.let { actions.seek((it * dur).toLong()) }
-                    scrub = null
-                },
-                colors = SliderDefaults.colors(
-                    thumbColor = Color.White,
-                    activeTrackColor = Color.White,
-                    inactiveTrackColor = Color(0xFF333338)
-                ),
-                modifier = Modifier.fillMaxWidth()
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.62f))
             )
-            Row(Modifier.fillMaxWidth()) {
-                Text(formatTime(PlayerState.positionMs), color = Color.Gray, fontSize = 12.sp)
-                Spacer(Modifier.weight(1f))
-                Text(formatTime(dur), color = Color.Gray, fontSize = 12.sp)
-            }
-            // transport
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = { PlayerState.shuffle = !PlayerState.shuffle }) {
-                    Icon(
-                        Icons.Filled.Shuffle, contentDescription = "Shuffle",
-                        tint = if (PlayerState.shuffle) Color.White else Color.Gray
-                    )
-                }
-                IconButton(onClick = actions.prev) {
-                    Icon(Icons.Filled.SkipPrevious, contentDescription = "Previous", tint = Color.White)
-                }
-                IconButton(onClick = actions.toggle, modifier = Modifier.size(64.dp)) {
-                    Icon(
-                        if (PlayerState.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                        contentDescription = "Play or pause", tint = Color.White,
-                        modifier = Modifier.size(44.dp)
-                    )
-                }
-                IconButton(onClick = actions.next) {
-                    Icon(Icons.Filled.SkipNext, contentDescription = "Next", tint = Color.White)
-                }
-                IconButton(onClick = { PlayerState.repeatOne = !PlayerState.repeatOne }) {
-                    Icon(
-                        if (PlayerState.repeatOne) Icons.Filled.RepeatOne else Icons.Filled.Repeat,
-                        contentDescription = "Repeat",
-                        tint = if (PlayerState.repeatOne) Color.White else Color.Gray
-                    )
-                }
-            }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                TextButton(onClick = { showLyrics = !showLyrics }) {
-                    Text(if (showLyrics) "Hide lyrics" else "Lyrics", color = Color.White)
-                }
-                IconButton(onClick = { actions.toggleFavorite(track) }) {
-                    Icon(
-                        if (actions.isFavorite(track)) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
-                        contentDescription = "Favorite",
-                        tint = if (actions.isFavorite(track)) Color.White else Color.Gray
-                    )
-                }
-                IconButton(onClick = { actions.openFixer(track) }) {
-                    Icon(Icons.Filled.Edit, contentDescription = "Fix tags", tint = Color.White)
-                }
-            }
-            if (PlayerState.sleepMinutesLeft > 0) {
-                Text(
-                    "Sleep timer: ${PlayerState.sleepMinutesLeft} min left",
-                    color = Color.Gray, fontSize = 12.sp
-                )
-            }
-            Spacer(Modifier.height(8.dp))
         }
+        Column(Modifier.fillMaxSize()) {
+            TextButton(onClick = onBack) { Text("‹ Library", color = Tokens.TextPrimary) }
+            if (track == null) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Text("Nothing playing.", color = Tokens.TextMuted)
+                }
+                return
+            }
+            var showLyrics by remember(track.path) { mutableStateOf(false) }
+            Column(
+                Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .padding(horizontal = 24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Spacer(Modifier.height(8.dp))
+                val spin = rememberInfiniteTransition(label = "spin")
+                val angle by spin.animateFloat(
+                    initialValue = 0f, targetValue = 360f,
+                    animationSpec = infiniteRepeatable(tween(14000, easing = LinearEasing)),
+                    label = "angle"
+                )
+                Box(
+                    Modifier
+                        .size(252.dp)
+                        .clip(CircleShape)
+                        .background(Tokens.Surface)
+                        .border(2.dp, Color.White.copy(alpha = 0.25f), CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    CoverImage(
+                        track, 252.dp, rounded = false,
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .rotate(if (PlayerState.isPlaying) angle else 0f)
+                    )
+                    // spindle hole, like a real record
+                    Box(
+                        Modifier
+                            .size(26.dp)
+                            .clip(CircleShape)
+                            .background(Tokens.Bg)
+                            .border(1.5.dp, Color.White.copy(alpha = 0.35f), CircleShape)
+                    )
+                }
+                Spacer(Modifier.height(22.dp))
+                Text(
+                    track.title, color = Tokens.TextPrimary, fontSize = 22.sp,
+                    fontWeight = FontWeight.Bold, maxLines = 2, textAlign = TextAlign.Center
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    track.artist, color = Tokens.TextSecondary, fontSize = 15.sp,
+                    maxLines = 1, textAlign = TextAlign.Center
+                )
+                Spacer(Modifier.height(10.dp))
+                if (showLyrics) {
+                    LyricsPanel(track, Modifier.weight(1f))
+                } else {
+                    Spacer(Modifier.weight(1f))
+                }
+                val dur = if (PlayerState.durationMs > 0) PlayerState.durationMs else track.durationMs
+                var scrub by remember { mutableStateOf<Float?>(null) }
+                Slider(
+                    value = scrub ?: if (dur > 0) PlayerState.positionMs.toFloat() / dur else 0f,
+                    onValueChange = { scrub = it },
+                    onValueChangeFinished = {
+                        scrub?.let { actions.seek((it * dur).toLong()) }
+                        scrub = null
+                    },
+                    colors = SliderDefaults.colors(
+                        thumbColor = Tokens.TextPrimary,
+                        activeTrackColor = Tokens.TextPrimary,
+                        inactiveTrackColor = Color.White.copy(alpha = 0.22f)
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(Modifier.fillMaxWidth()) {
+                    Text(formatTime(PlayerState.positionMs), color = Tokens.TextSecondary, fontSize = 12.sp)
+                    Spacer(Modifier.weight(1f))
+                    Text(formatTime(dur), color = Tokens.TextSecondary, fontSize = 12.sp)
+                }
+                Spacer(Modifier.height(6.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = { PlayerState.shuffle = !PlayerState.shuffle }) {
+                        Icon(
+                            Icons.Filled.Shuffle, contentDescription = "Shuffle",
+                            tint = if (PlayerState.shuffle) Tokens.TextPrimary else Tokens.TextMuted
+                        )
+                    }
+                    IconButton(onClick = actions.prev, modifier = Modifier.size(52.dp)) {
+                        Icon(
+                            Icons.Filled.SkipPrevious, contentDescription = "Previous",
+                            tint = Tokens.TextPrimary, modifier = Modifier.size(34.dp)
+                        )
+                    }
+                    Box(
+                        Modifier
+                            .size(72.dp)
+                            .clip(CircleShape)
+                            .background(Tokens.TextPrimary),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        IconButton(onClick = actions.toggle, modifier = Modifier.size(72.dp)) {
+                            Icon(
+                                if (PlayerState.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                                contentDescription = "Play or pause", tint = Tokens.Bg,
+                                modifier = Modifier.size(40.dp)
+                            )
+                        }
+                    }
+                    IconButton(onClick = actions.next, modifier = Modifier.size(52.dp)) {
+                        Icon(
+                            Icons.Filled.SkipNext, contentDescription = "Next",
+                            tint = Tokens.TextPrimary, modifier = Modifier.size(34.dp)
+                        )
+                    }
+                    IconButton(onClick = { PlayerState.repeatOne = !PlayerState.repeatOne }) {
+                        Icon(
+                            if (PlayerState.repeatOne) Icons.Filled.RepeatOne else Icons.Filled.Repeat,
+                            contentDescription = "Repeat",
+                            tint = if (PlayerState.repeatOne) Tokens.TextPrimary else Tokens.TextMuted
+                        )
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    ActionChip(
+                        icon = { Icon(Icons.Filled.Lyrics, contentDescription = null, tint = Tokens.TextPrimary, modifier = Modifier.size(18.dp)) },
+                        label = if (showLyrics) "Hide lyrics" else "Lyrics",
+                        onClick = { showLyrics = !showLyrics }
+                    )
+                    ActionChip(
+                        icon = {
+                            Icon(
+                                if (actions.isFavorite(track)) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
+                                contentDescription = null, tint = Tokens.TextPrimary, modifier = Modifier.size(18.dp)
+                            )
+                        },
+                        label = "Favorite",
+                        onClick = { actions.toggleFavorite(track) }
+                    )
+                    ActionChip(
+                        icon = { Icon(Icons.Filled.Edit, contentDescription = null, tint = Tokens.TextPrimary, modifier = Modifier.size(18.dp)) },
+                        label = "Fix file",
+                        onClick = { actions.openFixer(track) }
+                    )
+                    if (PlayerState.sleepMinutesLeft > 0) {
+                        ActionChip(
+                            icon = { Icon(Icons.Filled.Timer, contentDescription = null, tint = Tokens.TextPrimary, modifier = Modifier.size(18.dp)) },
+                            label = "${PlayerState.sleepMinutesLeft}m",
+                            onClick = { }
+                        )
+                    }
+                }
+                Spacer(Modifier.height(14.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun ActionChip(icon: @Composable () -> Unit, label: String, onClick: () -> Unit) {
+    Row(
+        Modifier
+            .padding(horizontal = 5.dp)
+            .clip(CircleShape)
+            .background(Color.White.copy(alpha = 0.10f))
+            .clickable { onClick() }
+            .padding(horizontal = 12.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        icon()
+        Spacer(Modifier.size(6.dp))
+        Text(label, color = Tokens.TextPrimary, fontSize = 13.sp)
     }
 }
 
@@ -208,12 +282,19 @@ private fun LyricsPanel(track: Track, modifier: Modifier = Modifier) {
         entries = withContext(Dispatchers.IO) { Library.embeddedLyrics(track) }
     }
     val list = entries
-    Box(modifier.fillMaxWidth()) {
+    Box(
+        modifier
+            .fillMaxWidth()
+            .clip(Tokens.CardShape)
+            .background(Color.Black.copy(alpha = 0.45f))
+            .padding(horizontal = 14.dp)
+    ) {
         when {
-            list == null -> Text("Loading lyrics…", color = Color.Gray)
+            list == null -> Text("Loading lyrics…", color = Tokens.TextMuted, modifier = Modifier.padding(vertical = 12.dp))
             list.isEmpty() -> Text(
-                "No embedded lyrics in this file.\nOpen the fixer (pencil) to add them — by lookup or by hand.",
-                color = Color.Gray, fontSize = 14.sp
+                "No embedded lyrics in this file.\nOpen “Fix file” to add them — by lookup or by hand.",
+                color = Tokens.TextSecondary, fontSize = 14.sp,
+                modifier = Modifier.padding(vertical = 12.dp)
             )
             else -> {
                 var sel by remember(track.path) { mutableStateOf(0) }
@@ -221,12 +302,12 @@ private fun LyricsPanel(track: Track, modifier: Modifier = Modifier) {
                     if (list.size > 1) {
                         TabRow(
                             selectedTabIndex = sel.coerceAtMost(list.size - 1),
-                            containerColor = Color.Black,
-                            contentColor = Color.White,
+                            containerColor = Color.Transparent,
+                            contentColor = Tokens.TextPrimary,
                             indicator = { positions ->
                                 TabRowDefaults.SecondaryIndicator(
                                     modifier = Modifier.tabIndicatorOffset(positions[sel.coerceAtMost(list.size - 1)]),
-                                    color = Color.White
+                                    color = Tokens.TextPrimary
                                 )
                             }
                         ) {
@@ -234,7 +315,7 @@ private fun LyricsPanel(track: Track, modifier: Modifier = Modifier) {
                                 Tab(selected = sel == i, onClick = { sel = i }, text = {
                                     Text(
                                         lyricsLabel(l), fontSize = 12.sp,
-                                        color = if (sel == i) Color.White else Color.Gray
+                                        color = if (sel == i) Tokens.TextPrimary else Tokens.TextMuted
                                     )
                                 })
                             }
@@ -242,7 +323,7 @@ private fun LyricsPanel(track: Track, modifier: Modifier = Modifier) {
                     }
                     Text(
                         list[sel.coerceAtMost(list.size - 1)].text,
-                        color = Color(0xFFE8E8E8), fontSize = 15.sp,
+                        color = Tokens.TextPrimary, fontSize = 15.sp,
                         modifier = Modifier
                             .verticalScroll(rememberScrollState())
                             .padding(vertical = 12.dp)
