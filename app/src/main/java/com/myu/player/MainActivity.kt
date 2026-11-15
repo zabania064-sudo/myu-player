@@ -1,0 +1,309 @@
+package com.myu.player
+
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRow
+import androidx.compose.material3.TabRowDefaults
+import androidx.compose.material3.TabRowDefaults.tabIndicatorOffset
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import com.myu.player.core.Library
+import com.myu.player.core.PlaybackService
+import com.myu.player.core.PlayerState
+import com.myu.player.core.PlaylistStore
+import com.myu.player.core.Track
+import com.myu.player.ui.AlbumsTab
+import com.myu.player.ui.ArtistsTab
+import com.myu.player.ui.CoverImage
+import com.myu.player.ui.FixerScreen
+import com.myu.player.ui.FoldersTab
+import com.myu.player.ui.LibraryActions
+import com.myu.player.ui.NowPlayingActions
+import com.myu.player.ui.NowPlayingScreen
+import com.myu.player.ui.PlaylistsTab
+import com.myu.player.ui.SettingsScreen
+import com.myu.player.ui.TracksTab
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContent { MusicApp() }
+    }
+}
+
+private sealed class Screen {
+    object LibraryScreen : Screen()
+    object NowPlaying : Screen()
+    object Settings : Screen()
+    data class Fixer(val track: Track) : Screen()
+}
+
+private val TABS = listOf("Tracks", "Albums", "Playlists", "Artists", "Folders")
+
+@Composable
+fun MusicApp() {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val store = remember { PlaylistStore(context) }
+    var screen by remember { mutableStateOf<Screen>(Screen.LibraryScreen) }
+    var favorites by remember { mutableStateOf<Set<String>>(store.favorites()) }
+    var scanVersion by remember { mutableStateOf(0) }
+    var scanned by remember { mutableStateOf(false) }
+
+    fun rescan() {
+        scope.launch {
+            withContext(Dispatchers.IO) { Library.scan(context) }
+            scanned = true
+            scanVersion++
+        }
+    }
+
+    val audioPermission = if (Build.VERSION.SDK_INT >= 33) {
+        Manifest.permission.READ_MEDIA_AUDIO
+    } else {
+        Manifest.permission.READ_EXTERNAL_STORAGE
+    }
+    val permLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { rescan() }
+
+    LaunchedEffect(Unit) {
+        val granted = ContextCompat.checkSelfPermission(context, audioPermission) ==
+            PackageManager.PERMISSION_GRANTED
+        // notification permission for the playback notification (API 33+)
+        if (Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            try {
+                permLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            } catch (e: Exception) {
+            }
+        }
+        if (granted) rescan() else permLauncher.launch(audioPermission)
+    }
+
+    fun sendService(action: String, extras: (Intent) -> Unit = {}) {
+        val intent = Intent(context, PlaybackService::class.java).setAction(action)
+        extras(intent)
+        ContextCompat.startForegroundService(context, intent)
+    }
+
+    val libraryActions = remember {
+        LibraryActions(
+            playQueue = { list, index ->
+                sendService(PlaybackService.ACTION_PLAY_QUEUE) { intent ->
+                    intent.putExtra(
+                        PlaybackService.EXTRA_PATHS,
+                        list.map { it.path }.toTypedArray()
+                    )
+                    intent.putExtra(PlaybackService.EXTRA_INDEX, index)
+                }
+                screen = Screen.NowPlaying
+            },
+            openFixer = { track -> screen = Screen.Fixer(track) },
+            store = store,
+            favoritesChanged = { }
+        )
+    }
+
+    val nowPlayingActions = remember {
+        NowPlayingActions(
+            toggle = { sendService(PlaybackService.ACTION_TOGGLE) },
+            next = { sendService(PlaybackService.ACTION_NEXT) },
+            prev = { sendService(PlaybackService.ACTION_PREV) },
+            seek = { pos ->
+                sendService(PlaybackService.ACTION_SEEK) { intent ->
+                    intent.putExtra(PlaybackService.EXTRA_POSITION, pos)
+                }
+            },
+            openFixer = { track -> screen = Screen.Fixer(track) },
+            toggleFavorite = { track ->
+                val next = favorites.toMutableSet()
+                if (!next.add(track.path)) next.remove(track.path)
+                favorites = next
+                store.setFavorites(next)
+            },
+            isFavorite = { track -> favorites.contains(track.path) }
+        )
+    }
+
+    Box(
+        Modifier
+            .fillMaxSize()
+            .background(Color.Black)
+    ) {
+        when (val s = screen) {
+            is Screen.Fixer -> FixerScreen(
+                track = s.track,
+                onBack = { screen = Screen.LibraryScreen },
+                onSaved = { rescan() }
+            )
+            Screen.Settings -> SettingsScreen(
+                onBack = { screen = Screen.LibraryScreen },
+                onRescan = { rescan() }
+            )
+            Screen.NowPlaying -> NowPlayingScreen(
+                actions = nowPlayingActions,
+                onBack = { screen = Screen.LibraryScreen }
+            )
+            Screen.LibraryScreen -> {
+                var tab by remember { mutableStateOf(0) }
+                Column(Modifier.fillMaxSize()) {
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(start = 16.dp, top = 16.dp, end = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            "Music", color = Color.White, fontSize = 28.sp,
+                            fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f)
+                        )
+                        IconButton(onClick = { screen = Screen.Settings }) {
+                            Icon(Icons.Filled.Settings, contentDescription = "Settings", tint = Color.White)
+                        }
+                    }
+                    TabRow(
+                        selectedTabIndex = tab,
+                        containerColor = Color.Black,
+                        contentColor = Color.White,
+                        indicator = { positions ->
+                            TabRowDefaults.SecondaryIndicator(
+                                modifier = Modifier.tabIndicatorOffset(positions[tab]),
+                                color = Color.White
+                            )
+                        }
+                    ) {
+                        TABS.forEachIndexed { i, name ->
+                            Tab(
+                                selected = tab == i,
+                                onClick = { tab = i },
+                                text = {
+                                    Text(
+                                        name, fontSize = 13.sp,
+                                        color = if (tab == i) Color.White else Color.Gray
+                                    )
+                                }
+                            )
+                        }
+                    }
+                    Box(Modifier.weight(1f)) {
+                        // scanVersion read so a rescan recomposes the lists
+                        val v = scanVersion
+                        if (!scanned && v == 0) {
+                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                Text("Scanning your music…", color = Color.Gray)
+                            }
+                        } else {
+                            when (tab) {
+                                0 -> TracksTab(libraryActions, favorites) { next ->
+                                    favorites = next
+                                    store.setFavorites(next)
+                                }
+                                1 -> AlbumsTab(libraryActions, favorites) { next ->
+                                    favorites = next
+                                    store.setFavorites(next)
+                                }
+                                2 -> PlaylistsTab(libraryActions, favorites) { next ->
+                                    favorites = next
+                                    store.setFavorites(next)
+                                }
+                                3 -> ArtistsTab(libraryActions, favorites) { next ->
+                                    favorites = next
+                                    store.setFavorites(next)
+                                }
+                                else -> FoldersTab(libraryActions, favorites) { next ->
+                                    favorites = next
+                                    store.setFavorites(next)
+                                }
+                            }
+                        }
+                    }
+                    if (screen == Screen.LibraryScreen && PlayerState.current != null) {
+                        MiniPlayer(
+                            onOpen = { screen = Screen.NowPlaying },
+                            onToggle = { sendService(PlaybackService.ACTION_TOGGLE) },
+                            onNext = { sendService(PlaybackService.ACTION_NEXT) }
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MiniPlayer(onOpen: () -> Unit, onToggle: () -> Unit, onNext: () -> Unit) {
+    val track = PlayerState.current ?: return
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 8.dp)
+            .background(Color(0xFF1E1E22))
+            .clickable { onOpen() }
+            .padding(10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        CoverImage(track, 44.dp, modifier = Modifier.clip(CircleShape))
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(track.title, color = Color.White, fontSize = 14.sp, maxLines = 1)
+            Text(track.artist, color = Color.Gray, fontSize = 12.sp, maxLines = 1)
+        }
+        IconButton(onClick = onToggle) {
+            Icon(
+                if (PlayerState.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                contentDescription = "Play or pause", tint = Color.White
+            )
+        }
+        IconButton(onClick = onNext) {
+            Icon(Icons.Filled.SkipNext, contentDescription = "Next", tint = Color.White)
+        }
+    }
+}

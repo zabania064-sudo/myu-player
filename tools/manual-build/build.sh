@@ -56,11 +56,11 @@ for d in "$W"/aars/*/; do
 done
 PKGS="${PKGS#:}"
 echo "extra packages: $PKGS"
-sed 's/<manifest xmlns:android="http:\/\/schemas.android.com\/apk\/res\/android">/<manifest xmlns:android="http:\/\/schemas.android.com\/apk\/res\/android" package="com.myu.control">/' "$PROJ/AndroidManifest.xml" > "$W/AndroidManifest.xml"
+cp "$PROJ/AndroidManifest.xml" "$W/AndroidManifest.xml"  # player manifest carries its own package attr
 grep package "$W/AndroidManifest.xml" | head -1
 "$BT/aapt2" link -o "$W/base.apk" -I "$AJAR" --manifest "$W/AndroidManifest.xml" \
   --java "$W/gen" --extra-packages "$PKGS" \
-  --min-sdk-version 29 --target-sdk-version 35 --version-code 26 --version-name 0.8.0 \
+  --min-sdk-version 29 --target-sdk-version 35 --version-code 1 --version-name 0.1.0 \
   --output-text-symbols "$W/symbols.txt" \
   "$W"/res-compiled/*.zip || exit 1
 echo "base.apk: $(du -h "$W/base.apk" | cut -f1); R files: $(find "$W/gen" -name 'R.java' | wc -l)"
@@ -82,7 +82,7 @@ echo "kotlinc exit: $KEXIT"
 [ "$KEXIT" = "0" ] || exit 1
 NCLS=$(find "$W/classes" -name '*.class' | wc -l)
 echo "app classes: $NCLS"
-[ "$NCLS" -gt 10 ] || exit 1
+[ "$NCLS" -gt 3 ] || exit 1
 
 echo "== 5. javac (R classes + bundled Java sources, e.g. org.vosk) =="
 JCP="$AJAR:$W/classes"

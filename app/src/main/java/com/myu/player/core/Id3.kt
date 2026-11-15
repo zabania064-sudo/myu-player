@@ -1,0 +1,261 @@
+package com.myu.player.core
+
+import java.io.File
+import java.io.RandomAccessFile
+
+/**
+ * Minimal, careful ID3v2 reader/writer for MP3 files.
+ *
+ * Read: TIT2/TPE1/TALB text, every USLT lyrics frame (lang + descriptor),
+ * the first APIC cover. Write: rebuild the tag as ID3v2.3, preserving every
+ * frame we do not own byte-for-byte, replacing USLT/APIC on request.
+ * Audio bytes are never touched; the file is rewritten via temp + rename.
+ */
+object Id3 {
+
+    data class Lyrics(val lang: String, val desc: String, val text: String)
+
+    data class Tag(
+        val title: String?,
+        val artist: String?,
+        val album: String?,
+        val lyrics: List<Lyrics>,
+        val cover: ByteArray?
+    )
+
+    private class RawFrame(val id: String, val data: ByteArray)
+
+    private class Parsed(
+        val version: Int,
+        val frames: List<RawFrame>,
+        val audioStart: Int
+    )
+
+    // ---------- low-level helpers ----------
+
+    private fun synchsafe(b: ByteArray, off: Int): Int =
+        ((b[off].toInt() and 0x7F) shl 21) or ((b[off + 1].toInt() and 0x7F) shl 14) or
+            ((b[off + 2].toInt() and 0x7F) shl 7) or (b[off + 3].toInt() and 0x7F)
+
+    private fun be32(b: ByteArray, off: Int): Int =
+        ((b[off].toInt() and 0xFF) shl 24) or ((b[off + 1].toInt() and 0xFF) shl 16) or
+            ((b[off + 2].toInt() and 0xFF) shl 8) or (b[off + 3].toInt() and 0xFF)
+
+    private fun decodeText(enc: Int, data: ByteArray, off: Int, len: Int): String {
+        if (len <= 0) return ""
+        return try {
+            when (enc) {
+                0 -> String(data, off, len, Charsets.ISO_8859_1)
+                1 -> String(data, off, len, Charsets.UTF_16)
+                2 -> String(data, off, len, Charsets.UTF_16BE)
+                else -> String(data, off, len, Charsets.UTF_8)
+            }.trimEnd('\u0000').trim()
+        } catch (e: Exception) {
+            ""
+        }
+    }
+
+    /** Offset just past a null-terminated string in [data] starting at [off], per encoding. */
+    private fun afterTerminator(enc: Int, data: ByteArray, off: Int): Int {
+        if (enc == 1 || enc == 2) {
+            var i = off
+            while (i + 1 < data.size) {
+                if (data[i].toInt() == 0 && data[i + 1].toInt() == 0) return i + 2
+                i += 2
+            }
+            return data.size
+        }
+        var i = off
+        while (i < data.size) {
+            if (data[i].toInt() == 0) return i + 1
+            i++
+        }
+        return data.size
+    }
+
+    private fun parse(file: File): Parsed? {
+        val bytes = file.readBytes()
+        if (bytes.size < 10 || bytes[0] != 'I'.code.toByte() ||
+            bytes[1] != 'D'.code.toByte() || bytes[2] != '3'.code.toByte()
+        ) return null
+        val version = bytes[3].toInt() and 0xFF
+        if (version != 3 && version != 4) return null
+        val tagSize = synchsafe(bytes, 6)
+        val audioStart = 10 + tagSize
+        val frames = mutableListOf<RawFrame>()
+        var pos = 10
+        // skip extended header if flagged
+        if (bytes[5].toInt() and 0x40 != 0) {
+            pos += if (version == 3) 4 + be32(bytes, 10) else synchsafe(bytes, 10)
+        }
+        while (pos + 10 <= 10 + tagSize && pos + 10 <= bytes.size) {
+            val id = String(bytes, pos, 4, Charsets.ISO_8859_1)
+            if (!id.all { it.isLetterOrDigit() }) break
+            val size = if (version == 4) synchsafe(bytes, pos + 4) else be32(bytes, pos + 4)
+            if (size < 0 || pos + 10 + size > bytes.size) break
+            frames.add(RawFrame(id, bytes.copyOfRange(pos + 10, pos + 10 + size)))
+            pos += 10 + size
+        }
+        return Parsed(version, frames, audioStart)
+    }
+
+    // ---------- reading ----------
+
+    fun read(file: File): Tag? {
+        val p = try {
+            parse(file)
+        } catch (e: Exception) {
+            null
+        } ?: return null
+        var title: String? = null
+        var artist: String? = null
+        var album: String? = null
+        val lyrics = mutableListOf<Lyrics>()
+        var cover: ByteArray? = null
+        for (f in p.frames) {
+            when (f.id) {
+                "TIT2" -> if (f.data.isNotEmpty()) title = decodeText(f.data[0].toInt(), f.data, 1, f.data.size - 1)
+                "TPE1" -> if (f.data.isNotEmpty()) artist = decodeText(f.data[0].toInt(), f.data, 1, f.data.size - 1)
+                "TALB" -> if (f.data.isNotEmpty()) album = decodeText(f.data[0].toInt(), f.data, 1, f.data.size - 1)
+                "USLT" -> parseUslt(f.data)?.let { lyrics.add(it) }
+                "APIC" -> if (cover == null) cover = parseApic(f.data)
+            }
+        }
+        return Tag(title, artist, album, lyrics, cover)
+    }
+
+    private fun parseUslt(data: ByteArray): Lyrics? {
+        if (data.size < 5) return null
+        val enc = data[0].toInt()
+        val lang = String(data, 1, 3, Charsets.ISO_8859_1).lowercase()
+        val textStart = afterTerminator(enc, data, 4)
+        val desc = decodeText(enc, data, 4, maxOf(0, textStart - 4 - if (enc == 1 || enc == 2) 2 else 1))
+        val text = decodeText(enc, data, textStart, data.size - textStart)
+        if (text.isBlank()) return null
+        return Lyrics(lang, desc, text)
+    }
+
+    private fun parseApic(data: ByteArray): ByteArray? {
+        if (data.size < 4) return null
+        val enc = data[0].toInt()
+        val mimeEnd = afterTerminator(0, data, 1)
+        if (mimeEnd + 1 >= data.size) return null
+        val descEnd = afterTerminator(enc, data, mimeEnd + 1)
+        if (descEnd >= data.size) return null
+        return data.copyOfRange(descEnd, data.size)
+    }
+
+    // ---------- writing ----------
+
+    private fun textFrame(id: String, value: String): RawFrame {
+        val body = value.toByteArray(Charsets.UTF_8)
+        val data = ByteArray(1 + body.size)
+        data[0] = 3
+        body.copyInto(data, 1)
+        return RawFrame(id, data)
+    }
+
+    private fun usltFrame(l: Lyrics): RawFrame {
+        val descBytes = l.desc.toByteArray(Charsets.UTF_8)
+        val textBytes = l.text.toByteArray(Charsets.UTF_8)
+        val lang = (l.lang + "   ").substring(0, 3).toByteArray(Charsets.ISO_8859_1)
+        val data = ByteArray(1 + 3 + descBytes.size + 1 + textBytes.size)
+        data[0] = 3
+        lang.copyInto(data, 1)
+        descBytes.copyInto(data, 4)
+        data[4 + descBytes.size] = 0
+        textBytes.copyInto(data, 5 + descBytes.size)
+        return RawFrame("USLT", data)
+    }
+
+    private fun apicFrame(image: ByteArray, mime: String): RawFrame {
+        val mimeBytes = mime.toByteArray(Charsets.ISO_8859_1)
+        val data = ByteArray(1 + mimeBytes.size + 1 + 1 + 1 + image.size)
+        data[0] = 3
+        mimeBytes.copyInto(data, 1)
+        var i = 1 + mimeBytes.size
+        data[i++] = 0
+        data[i++] = 3 // picture type: cover (front)
+        data[i++] = 0 // empty descriptor terminator
+        image.copyInto(data, i)
+        return RawFrame("APIC", data)
+    }
+
+    private fun synchsafeBytes(v: Int): ByteArray = byteArrayOf(
+        ((v shr 21) and 0x7F).toByte(), ((v shr 14) and 0x7F).toByte(),
+        ((v shr 7) and 0x7F).toByte(), (v and 0x7F).toByte()
+    )
+
+    /**
+     * Rewrite [file]'s tag. Any parameter left null keeps the existing frames
+     * of that kind untouched; pass an explicit value (possibly empty) to replace.
+     */
+    fun write(
+        file: File,
+        title: String? = null,
+        artist: String? = null,
+        album: String? = null,
+        lyrics: List<Lyrics>? = null,
+        cover: ByteArray? = null,
+        removeCover: Boolean = false
+    ): Boolean {
+        return try {
+            val original = file.readBytes()
+            val p = parse(file)
+            val kept = mutableListOf<RawFrame>()
+            if (p != null) {
+                for (f in p.frames) {
+                    val owned = when (f.id) {
+                        "TIT2" -> title != null
+                        "TPE1" -> artist != null
+                        "TALB" -> album != null
+                        "USLT" -> lyrics != null
+                        "APIC" -> cover != null || removeCover
+                        else -> false
+                    }
+                    if (!owned) kept.add(f)
+                }
+            }
+            val out = mutableListOf<RawFrame>()
+            // keep a sane frame order: text first, then kept, then ours
+            if (title != null) out.add(textFrame("TIT2", title))
+            if (artist != null) out.add(textFrame("TPE1", artist))
+            if (album != null) out.add(textFrame("TALB", album))
+            out.addAll(kept)
+            if (lyrics != null) lyrics.forEach { out.add(usltFrame(it)) }
+            if (cover != null) {
+                val mime = if (cover.size > 2 && cover[0] == 0x89.toByte()) "image/png" else "image/jpeg"
+                out.add(apicFrame(cover, mime))
+            }
+            var framesSize = 0
+            for (f in out) framesSize += 10 + f.data.size
+            val padding = 1024
+            val header = ByteArray(10)
+            header[0] = 'I'.code.toByte(); header[1] = 'D'.code.toByte(); header[2] = '3'.code.toByte()
+            header[3] = 3; header[4] = 0; header[5] = 0
+            synchsafeBytes(framesSize + padding).copyInto(header, 6)
+            val audioStart = p?.audioStart ?: 0
+            val tmp = File(file.parentFile, file.name + ".myutmp")
+            RandomAccessFile(tmp, "rw").use { raf ->
+                raf.setLength(0)
+                raf.write(header)
+                for (f in out) {
+                    raf.write(f.id.toByteArray(Charsets.ISO_8859_1))
+                    raf.writeInt(f.data.size)
+                    raf.writeShort(0)
+                    raf.write(f.data)
+                }
+                raf.write(ByteArray(padding))
+                raf.write(original, audioStart, original.size - audioStart)
+            }
+            if (!tmp.renameTo(file)) {
+                // rename across filesystems can fail; fall back to copy
+                tmp.copyTo(file, overwrite = true)
+                tmp.delete()
+            }
+            true
+        } catch (e: Exception) {
+            false
+        }
+    }
+}
