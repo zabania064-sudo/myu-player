@@ -4,10 +4,13 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
@@ -21,6 +24,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -104,6 +108,44 @@ fun CoverImage(track: Track, size: Dp, modifier: Modifier = Modifier, rounded: B
             Icon(Icons.Filled.MusicNote, contentDescription = null, tint = Tokens.TextMuted)
         }
     }
+}
+
+/**
+ * The one icon-button style for headers (fix list items 8 + 10): a filled
+ * circle, 48dp tap target, white glyph. Callers inset it from the screen
+ * edge — no more tiny edge-hugging text buttons.
+ */
+@Composable
+fun CircleIconButton(
+    icon: ImageVector,
+    contentDescription: String?,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Box(
+        modifier
+            .size(48.dp)
+            .clip(CircleShape)
+            .background(Tokens.SurfaceHighest)
+            .clickable { onClick() },
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            icon, contentDescription = contentDescription,
+            tint = Tokens.TextPrimary, modifier = Modifier.size(22.dp)
+        )
+    }
+}
+
+/** Item 8: the same back button on Now Playing, Settings and the Fixer. */
+@Composable
+fun BackButton(onClick: () -> Unit, modifier: Modifier = Modifier) {
+    CircleIconButton(
+        icon = Icons.Filled.ArrowBack,
+        contentDescription = "Back",
+        onClick = onClick,
+        modifier = modifier
+    )
 }
 
 fun formatTime(ms: Long): String {

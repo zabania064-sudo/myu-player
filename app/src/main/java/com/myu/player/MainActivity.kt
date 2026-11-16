@@ -120,6 +120,10 @@ fun MusicApp() {
     val scope = rememberCoroutineScope()
     val store = remember { PlaylistStore(context) }
     var screen by remember { mutableStateOf<Screen>(Screen.LibraryScreen) }
+    // Item 9: Settings and the Fixer return to wherever they were opened
+    // from (Library or Now Playing), for both taps and the back gesture.
+    var settingsFrom by remember { mutableStateOf<Screen>(Screen.LibraryScreen) }
+    var fixerFrom by remember { mutableStateOf<Screen>(Screen.LibraryScreen) }
     var favorites by remember { mutableStateOf<Set<String>>(store.favorites()) }
     var scanVersion by remember { mutableStateOf(0) }
     var scanned by remember { mutableStateOf(false) }
@@ -175,7 +179,10 @@ fun MusicApp() {
                 }
                 screen = Screen.NowPlaying
             },
-            openFixer = { track -> screen = Screen.Fixer(track) },
+            openFixer = { track ->
+                fixerFrom = Screen.LibraryScreen
+                screen = Screen.Fixer(track)
+            },
             store = store,
             favoritesChanged = { }
         )
@@ -191,7 +198,10 @@ fun MusicApp() {
                     intent.putExtra(PlaybackService.EXTRA_POSITION, pos)
                 }
             },
-            openFixer = { track -> screen = Screen.Fixer(track) },
+            openFixer = { track ->
+                fixerFrom = Screen.NowPlaying
+                screen = Screen.Fixer(track)
+            },
             toggleFavorite = { track ->
                 val next = favorites.toMutableSet()
                 if (!next.add(track.path)) next.remove(track.path)
@@ -210,16 +220,20 @@ fun MusicApp() {
         when (val s = screen) {
             is Screen.Fixer -> FixerScreen(
                 track = s.track,
-                onBack = { screen = Screen.LibraryScreen },
+                onBack = { screen = fixerFrom },
                 onSaved = { rescan() }
             )
             Screen.Settings -> SettingsScreen(
-                onBack = { screen = Screen.LibraryScreen },
+                onBack = { screen = settingsFrom },
                 onRescan = { rescan() }
             )
             Screen.NowPlaying -> NowPlayingScreen(
                 actions = nowPlayingActions,
-                onBack = { screen = Screen.LibraryScreen }
+                onBack = { screen = Screen.LibraryScreen },
+                onOpenSettings = {
+                    settingsFrom = Screen.NowPlaying
+                    screen = Screen.Settings
+                }
             )
             Screen.LibraryScreen -> {
                 var tab by remember { mutableStateOf(0) }
@@ -245,7 +259,10 @@ fun MusicApp() {
                                 .size(42.dp)
                                 .clip(CircleShape)
                                 .background(Color(0xFF1F1F26))
-                                .clickable { screen = Screen.Settings },
+                                .clickable {
+                                    settingsFrom = Screen.LibraryScreen
+                                    screen = Screen.Settings
+                                },
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(

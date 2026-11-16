@@ -5,9 +5,11 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -17,6 +19,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
@@ -31,6 +34,7 @@ import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.RepeatOne
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
@@ -44,7 +48,6 @@ import androidx.compose.material3.TabRow
 import androidx.compose.material3.TabRowDefaults
 import androidx.compose.material3.TabRowDefaults.tabIndicatorOffset
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -79,7 +82,9 @@ class NowPlayingActions(
 )
 
 @Composable
-fun NowPlayingScreen(actions: NowPlayingActions, onBack: () -> Unit) {
+fun NowPlayingScreen(actions: NowPlayingActions, onBack: () -> Unit, onOpenSettings: () -> Unit) {
+    // Item 9: the system back gesture steps back inside the app first.
+    BackHandler { onBack() }
     val track = PlayerState.current
     Box(Modifier.fillMaxSize().background(Tokens.Bg)) {
         if (track != null) {
@@ -99,7 +104,24 @@ fun NowPlayingScreen(actions: NowPlayingActions, onBack: () -> Unit) {
             )
         }
         Column(Modifier.fillMaxSize()) {
-            TextButton(onClick = onBack) { Text("‹ Library", color = Tokens.TextPrimary) }
+            // Items 8 + 10: proper 48dp circle buttons, inset from the edges —
+            // back on the left, Settings gear on the right, reachable without
+            // leaving the player.
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+                    .padding(top = 12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                BackButton(onClick = onBack)
+                Spacer(Modifier.weight(1f))
+                CircleIconButton(
+                    icon = Icons.Filled.Settings,
+                    contentDescription = "Settings",
+                    onClick = onOpenSettings
+                )
+            }
             if (track == null) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Text("Nothing playing.", color = Tokens.TextMuted)
@@ -128,9 +150,10 @@ fun NowPlayingScreen(actions: NowPlayingActions, onBack: () -> Unit) {
                     animationSpec = infiniteRepeatable(tween(14000, easing = LinearEasing)),
                     label = "angle"
                 )
-                // the cover claims the empty space when lyrics are closed
+                // Item 1: with lyrics open the cover shrinks SMALL so the
+                // lyrics board gets the room; closed, it claims the space.
                 val coverSize by androidx.compose.animation.core.animateDpAsState(
-                    targetValue = if (showLyrics) 168.dp else 304.dp,
+                    targetValue = if (showLyrics) 104.dp else 304.dp,
                     label = "coverSize"
                 )
                 if (boxMode) {
@@ -163,22 +186,49 @@ fun NowPlayingScreen(actions: NowPlayingActions, onBack: () -> Unit) {
                         )
                     }
                 }
-                Spacer(Modifier.height(22.dp))
+                Spacer(Modifier.height(if (showLyrics) 10.dp else 18.dp))
+                // Item 7: the Disc/Box toggle lives BY THE COVER now — a
+                // labeled pill naming the current style, tap to switch.
+                // (Same control also exists in Settings → Appearance.)
+                Row(
+                    Modifier
+                        .height(36.dp)
+                        .clip(CircleShape)
+                        .background(Color.White.copy(alpha = 0.12f))
+                        .clickable {
+                            boxMode = !boxMode
+                            context.getSharedPreferences("ui", android.content.Context.MODE_PRIVATE)
+                                .edit().putBoolean("box_mode", boxMode).apply()
+                        }
+                        .padding(horizontal = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        if (boxMode) Icons.Filled.Album else Icons.Filled.Lens,
+                        contentDescription = null, tint = Tokens.TextPrimary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(Modifier.width(7.dp))
+                    Text(
+                        if (boxMode) "Box cover" else "Disc cover",
+                        color = Tokens.TextPrimary, fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false
+                    )
+                }
+                Spacer(Modifier.height(if (showLyrics) 10.dp else 16.dp))
                 Text(
                     track.title, color = Tokens.TextPrimary, fontSize = 22.sp,
-                    fontWeight = FontWeight.Bold, maxLines = 2, textAlign = TextAlign.Center
+                    fontWeight = FontWeight.Bold, maxLines = if (showLyrics) 1 else 2,
+                    textAlign = TextAlign.Center
                 )
                 Spacer(Modifier.height(4.dp))
                 Text(
                     track.artist, color = Tokens.TextSecondary, fontSize = 15.sp,
                     maxLines = 1, textAlign = TextAlign.Center
                 )
-                Spacer(Modifier.height(10.dp))
-                if (showLyrics) {
-                    LyricsPanel(track, Modifier.weight(1f))
-                } else {
-                    Spacer(Modifier.weight(1f))
-                }
+                // Item 2: the seek bar sits up here under the title (the
+                // pre-v0.3 placement) so the lyrics board below gets every
+                // remaining pixel of vertical room.
                 val dur = if (PlayerState.durationMs > 0) PlayerState.durationMs else track.durationMs
                 var scrub by remember { mutableStateOf<Float?>(null) }
                 Slider(
@@ -200,7 +250,13 @@ fun NowPlayingScreen(actions: NowPlayingActions, onBack: () -> Unit) {
                     Spacer(Modifier.weight(1f))
                     Text(formatTime(dur), color = Tokens.TextSecondary, fontSize = 12.sp)
                 }
-                Spacer(Modifier.height(6.dp))
+                Spacer(Modifier.height(8.dp))
+                if (showLyrics) {
+                    LyricsPanel(track, Modifier.weight(1f))
+                } else {
+                    Spacer(Modifier.weight(1f))
+                }
+                Spacer(Modifier.height(8.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     IconButton(onClick = { PlayerState.shuffle = !PlayerState.shuffle }) {
                         Icon(
@@ -244,44 +300,40 @@ fun NowPlayingScreen(actions: NowPlayingActions, onBack: () -> Unit) {
                     }
                 }
                 Spacer(Modifier.height(12.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                // Item 3: one row of equal-weight, fixed-height chips —
+                // nothing stretches, nothing wraps, nothing overflows.
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                     ActionChip(
-                        icon = { Icon(Icons.Filled.Lyrics, contentDescription = null, tint = Tokens.TextPrimary, modifier = Modifier.size(20.dp)) },
+                        modifier = Modifier.weight(1f),
+                        icon = { Icon(Icons.Filled.Lyrics, contentDescription = null, tint = Tokens.TextPrimary, modifier = Modifier.size(18.dp)) },
                         label = if (showLyrics) "Hide lyrics" else "Lyrics",
                         onClick = { showLyrics = !showLyrics }
                     )
                     ActionChip(
+                        modifier = Modifier.weight(1f),
                         icon = {
                             Icon(
                                 if (actions.isFavorite(track)) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
-                                contentDescription = null, tint = Tokens.TextPrimary, modifier = Modifier.size(20.dp)
+                                contentDescription = null, tint = Tokens.TextPrimary, modifier = Modifier.size(18.dp)
                             )
                         },
                         label = "Favorite",
                         onClick = { actions.toggleFavorite(track) }
                     )
                     ActionChip(
-                        icon = { Icon(Icons.Filled.Edit, contentDescription = null, tint = Tokens.TextPrimary, modifier = Modifier.size(20.dp)) },
+                        modifier = Modifier.weight(1f),
+                        icon = { Icon(Icons.Filled.Edit, contentDescription = null, tint = Tokens.TextPrimary, modifier = Modifier.size(18.dp)) },
                         label = "Fix file",
                         onClick = { actions.openFixer(track) }
                     )
-                    ActionChip(
-                        icon = {
-                            Icon(
-                                if (boxMode) Icons.Filled.Lens else Icons.Filled.Album,
-                                contentDescription = null, tint = Tokens.TextPrimary, modifier = Modifier.size(20.dp)
-                            )
-                        },
-                        label = if (boxMode) "Disc" else "Box",
-                        onClick = {
-                            boxMode = !boxMode
-                            context.getSharedPreferences("ui", android.content.Context.MODE_PRIVATE)
-                                .edit().putBoolean("box_mode", boxMode).apply()
-                        }
-                    )
                     if (PlayerState.sleepMinutesLeft > 0) {
                         ActionChip(
-                            icon = { Icon(Icons.Filled.Timer, contentDescription = null, tint = Tokens.TextPrimary, modifier = Modifier.size(20.dp)) },
+                            modifier = Modifier.weight(1f),
+                            icon = { Icon(Icons.Filled.Timer, contentDescription = null, tint = Tokens.TextPrimary, modifier = Modifier.size(18.dp)) },
                             label = "${PlayerState.sleepMinutesLeft}m",
                             onClick = { }
                         )
@@ -294,19 +346,30 @@ fun NowPlayingScreen(actions: NowPlayingActions, onBack: () -> Unit) {
 }
 
 @Composable
-private fun ActionChip(icon: @Composable () -> Unit, label: String, onClick: () -> Unit) {
+private fun ActionChip(
+    modifier: Modifier = Modifier,
+    icon: @Composable () -> Unit,
+    label: String,
+    onClick: () -> Unit
+) {
+    // Item 3: fixed height, single-line label — the old wrap-content chips
+    // could stretch into tall pills when a sibling set the row height.
     Row(
-        Modifier
-            .padding(horizontal = 5.dp)
+        modifier
+            .height(44.dp)
             .clip(CircleShape)
             .background(Color.White.copy(alpha = 0.12f))
             .clickable { onClick() }
-            .padding(horizontal = 16.dp, vertical = 11.dp),
-        verticalAlignment = Alignment.CenterVertically
+            .padding(horizontal = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center
     ) {
         icon()
-        Spacer(Modifier.size(7.dp))
-        Text(label, color = Tokens.TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+        Spacer(Modifier.size(6.dp))
+        Text(
+            label, color = Tokens.TextPrimary, fontSize = 13.sp,
+            fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false
+        )
     }
 }
 
@@ -322,14 +385,16 @@ private fun LyricsPanel(track: Track, modifier: Modifier = Modifier) {
             .fillMaxWidth()
             .clip(Tokens.CardShape)
             .background(Color.Black.copy(alpha = 0.45f))
-            .padding(horizontal = 14.dp)
+            .padding(horizontal = 16.dp, vertical = 14.dp)
     ) {
         when {
-            list == null -> Text("Loading lyrics…", color = Tokens.TextMuted, modifier = Modifier.padding(vertical = 12.dp))
+            list == null -> Text("Loading lyrics…", color = Tokens.TextMuted)
+            // Item 1: the empty state scrolls if space ever gets tight, so
+            // the card can never clip the message mid-sentence again.
             list.isEmpty() -> Text(
                 "No embedded lyrics in this file.\nOpen “Fix file” to add them — by lookup or by hand.",
-                color = Tokens.TextSecondary, fontSize = 14.sp,
-                modifier = Modifier.padding(vertical = 12.dp)
+                color = Tokens.TextSecondary, fontSize = 14.sp, lineHeight = 20.sp,
+                modifier = Modifier.verticalScroll(rememberScrollState())
             )
             else -> {
                 var sel by remember(track.path) { mutableStateOf(0) }

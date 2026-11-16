@@ -6,10 +6,12 @@ import android.net.Uri
 import android.os.Environment
 import android.provider.Settings
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -24,6 +26,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Album
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.GraphicEq
@@ -36,7 +39,6 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -66,6 +68,8 @@ import kotlinx.coroutines.withContext
  */
 @Composable
 fun SettingsScreen(onBack: () -> Unit, onRescan: () -> Unit) {
+    // Item 9: back gesture returns to the previous screen, not out of the app.
+    BackHandler { onBack() }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var backupStatus by remember { mutableStateOf("") }
@@ -86,17 +90,31 @@ fun SettingsScreen(onBack: () -> Unit, onRescan: () -> Unit) {
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 16.dp)
     ) {
-        TextButton(onClick = onBack) { Text("‹ Back", color = Tokens.TextPrimary) }
-        Text("Settings", color = Tokens.TextPrimary, fontSize = 26.sp, fontWeight = FontWeight.Bold)
-        Spacer(Modifier.height(14.dp))
+        // Item 8: circle back button, inset, level with the title.
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .padding(top = 12.dp, bottom = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            BackButton(onClick = onBack)
+            Spacer(Modifier.width(12.dp))
+            Text("Settings", color = Tokens.TextPrimary, fontSize = 26.sp, fontWeight = FontWeight.Bold)
+        }
+        Spacer(Modifier.height(10.dp))
 
         SectionCard(Icons.Filled.Timer, "Sleep timer") {
-            Row {
+            // Item 5: equal-weight chips, fixed height, labels never wrap.
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp)
+            ) {
                 listOf(0, 15, 30, 45, 60).forEach { mins ->
                     val selected = sleepSel == mins
                     Box(
                         Modifier
-                            .padding(end = 8.dp)
+                            .weight(1f)
+                            .height(40.dp)
                             .clip(CircleShape)
                             .background(if (selected) Tokens.TextPrimary else Tokens.SurfaceHighest)
                             .clickable {
@@ -110,13 +128,14 @@ fun SettingsScreen(onBack: () -> Unit, onRescan: () -> Unit) {
                                     if (mins == 0) "Sleep timer off" else "Sleep in $mins min",
                                     Toast.LENGTH_SHORT
                                 ).show()
-                            }
-                            .padding(horizontal = 16.dp, vertical = 9.dp)
+                            },
+                        contentAlignment = Alignment.Center
                     ) {
                         Text(
                             if (mins == 0) "Off" else "$mins min",
                             color = if (selected) Tokens.Bg else Tokens.TextSecondary,
-                            fontSize = 14.sp, fontWeight = FontWeight.Medium
+                            fontSize = 13.sp, fontWeight = FontWeight.Medium,
+                            maxLines = 1, softWrap = false
                         )
                     }
                 }
@@ -139,6 +158,47 @@ fun SettingsScreen(onBack: () -> Unit, onRescan: () -> Unit) {
                 }
             } else {
                 EqualizerPanel(PlayerState.audioSessionId)
+            }
+        }
+
+        SectionCard(Icons.Filled.Album, "Appearance") {
+            // Item 7: the same Disc/Box cover switch that sits by the cover
+            // in Now Playing — one pref ("ui"/box_mode), two doors to it.
+            val uiPrefs = remember {
+                context.getSharedPreferences("ui", android.content.Context.MODE_PRIVATE)
+            }
+            var boxMode by remember { mutableStateOf(uiPrefs.getBoolean("box_mode", false)) }
+            Text(
+                "Now Playing cover style",
+                color = Tokens.TextSecondary, fontSize = 14.sp
+            )
+            Spacer(Modifier.height(10.dp))
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp)
+            ) {
+                listOf(false to "Disc", true to "Box").forEach { (box, label) ->
+                    val selected = boxMode == box
+                    Box(
+                        Modifier
+                            .weight(1f)
+                            .height(40.dp)
+                            .clip(CircleShape)
+                            .background(if (selected) Tokens.TextPrimary else Tokens.SurfaceHighest)
+                            .clickable {
+                                boxMode = box
+                                uiPrefs.edit().putBoolean("box_mode", box).apply()
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            label,
+                            color = if (selected) Tokens.Bg else Tokens.TextSecondary,
+                            fontSize = 13.sp, fontWeight = FontWeight.Medium,
+                            maxLines = 1, softWrap = false
+                        )
+                    }
+                }
             }
         }
 
@@ -351,6 +411,8 @@ private fun EqualizerPanel(sessionId: Int) {
         Text("Equalizer unavailable on this device.", color = Tokens.TextMuted, fontSize = 13.sp)
         return
     }
+    // Item 4: compact panel — frequency label and slider share one tight
+    // row per band; presets are a single horizontally scrolling chip strip.
     Column {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("Enabled", color = Tokens.TextPrimary, fontSize = 14.sp, modifier = Modifier.weight(1f))
@@ -365,36 +427,60 @@ private fun EqualizerPanel(sessionId: Int) {
             } catch (ex: Exception) {
                 0
             }
-            Text("$freq Hz", color = Tokens.TextMuted, fontSize = 12.sp)
-            Slider(
-                value = level.toFloat(),
-                onValueChange = {
-                    val v = it.toInt().toShort()
-                    try {
-                        e.setBandLevel(i.toShort(), v)
-                    } catch (ex: Exception) {
-                    }
-                    bands = bands.toMutableList().also { l -> l[i] = v }
-                },
-                valueRange = range.first.toFloat()..range.second.toFloat(),
-                colors = SliderDefaults.colors(
-                    thumbColor = Tokens.TextPrimary,
-                    activeTrackColor = Tokens.TextPrimary,
-                    inactiveTrackColor = Tokens.SurfaceHighest
-                ),
-                modifier = Modifier.fillMaxWidth()
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "$freq Hz", color = Tokens.TextMuted, fontSize = 12.sp,
+                    modifier = Modifier.width(52.dp), maxLines = 1, softWrap = false
+                )
+                Slider(
+                    value = level.toFloat(),
+                    onValueChange = {
+                        val v = it.toInt().toShort()
+                        try {
+                            e.setBandLevel(i.toShort(), v)
+                        } catch (ex: Exception) {
+                        }
+                        bands = bands.toMutableList().also { l -> l[i] = v }
+                    },
+                    valueRange = range.first.toFloat()..range.second.toFloat(),
+                    colors = SliderDefaults.colors(
+                        thumbColor = Tokens.TextPrimary,
+                        activeTrackColor = Tokens.TextPrimary,
+                        inactiveTrackColor = Tokens.SurfaceHighest
+                    ),
+                    modifier = Modifier.weight(1f)
+                )
+            }
         }
-        Row {
+        Spacer(Modifier.height(6.dp))
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp)
+        ) {
             val presets = (0 until e.numberOfPresets).map { e.getPresetName(it.toShort()) }
             presets.take(6).forEachIndexed { i, name ->
-                TextButton(onClick = {
-                    try {
-                        e.usePreset(i.toShort())
-                        bands = (0 until e.numberOfBands).map { e.getBandLevel(it.toShort()) }
-                    } catch (ex: Exception) {
-                    }
-                }) { Text(name, fontSize = 12.sp) }
+                Box(
+                    Modifier
+                        .height(32.dp)
+                        .clip(CircleShape)
+                        .background(Tokens.SurfaceHighest)
+                        .clickable {
+                            try {
+                                e.usePreset(i.toShort())
+                                bands = (0 until e.numberOfBands).map { e.getBandLevel(it.toShort()) }
+                            } catch (ex: Exception) {
+                            }
+                        }
+                        .padding(horizontal = 12.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        name, color = Tokens.TextSecondary, fontSize = 12.sp,
+                        maxLines = 1, softWrap = false
+                    )
+                }
             }
         }
     }

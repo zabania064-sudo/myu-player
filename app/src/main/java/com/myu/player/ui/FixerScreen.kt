@@ -1,6 +1,7 @@
 package com.myu.player.ui
 
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -30,6 +31,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
@@ -54,6 +56,8 @@ import java.io.File
  */
 @Composable
 fun FixerScreen(track: Track, onBack: () -> Unit, onSaved: () -> Unit) {
+    // Item 9: back gesture returns to the previous screen, not out of the app.
+    BackHandler { onBack() }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var title by remember(track.path) { mutableStateOf(track.title) }
@@ -152,10 +156,21 @@ fun FixerScreen(track: Track, onBack: () -> Unit, onSaved: () -> Unit) {
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 16.dp)
     ) {
-        TextButton(onClick = onBack) { Text("‹ Back", color = Tokens.TextPrimary) }
-        Text("Fix this file", color = Tokens.TextPrimary, fontSize = 24.sp, fontWeight = FontWeight.Bold)
-        Text(track.fileName, color = Tokens.TextMuted, fontSize = 12.sp)
-        Spacer(Modifier.height(14.dp))
+        // Item 8: circle back button, inset, level with the title.
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .padding(top = 12.dp, bottom = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            BackButton(onClick = onBack)
+            Spacer(Modifier.width(12.dp))
+            Column {
+                Text("Fix this file", color = Tokens.TextPrimary, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+                Text(track.fileName, color = Tokens.TextMuted, fontSize = 12.sp)
+            }
+        }
+        Spacer(Modifier.height(10.dp))
 
         FixerCard("Details") {
             TagField("Title", title) { title = it }
