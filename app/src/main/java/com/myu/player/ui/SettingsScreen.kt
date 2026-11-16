@@ -208,6 +208,29 @@ fun SettingsScreen(onBack: () -> Unit, onRescan: () -> Unit) {
             OutlinedButton(onClick = onRescan, modifier = Modifier.fillMaxWidth()) {
                 Text("Rescan folders")
             }
+            var hiddenCount by remember { mutableStateOf(Library.hiddenPaths(context).size) }
+            Spacer(Modifier.height(12.dp))
+            Text(
+                "Removed from library: $hiddenCount tracks",
+                color = Tokens.TextSecondary, fontSize = 14.sp
+            )
+            if (hiddenCount > 0) {
+                Spacer(Modifier.height(8.dp))
+                OutlinedButton(
+                    onClick = {
+                        Library.restoreAllHidden(context)
+                        hiddenCount = 0
+                        onRescan()
+                        Toast.makeText(context, "Removed tracks restored", Toast.LENGTH_SHORT).show()
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) { Text("Restore all") }
+                Text(
+                    "Their files were never deleted — restoring brings them back into the library.",
+                    color = Tokens.TextMuted, fontSize = 12.sp,
+                    modifier = Modifier.padding(top = 6.dp)
+                )
+            }
             Spacer(Modifier.height(14.dp))
             Text("Scan scope", color = Tokens.TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
             Spacer(Modifier.height(8.dp))

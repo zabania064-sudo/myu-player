@@ -12,7 +12,9 @@ data class Track(
     val title: String,
     val artist: String,
     val album: String,
-    val durationMs: Long
+    val durationMs: Long,
+    /** File's last-modified time on disk — drives the "Recently added" sort. */
+    val modifiedMs: Long = 0
 ) {
     val folder: String get() = File(path).parentFile?.name ?: ""
     val folderPath: String get() = File(path).parent ?: ""
@@ -79,7 +81,8 @@ object Library {
                             title = title,
                             artist = artist ?: "Unknown artist",
                             album = album ?: "Unknown album",
-                            durationMs = c.getLong(iDur)
+                            durationMs = c.getLong(iDur),
+                            modifiedMs = try { File(path).lastModified() } catch (e: Exception) { 0L }
                         )
                     )
                 }
@@ -90,13 +93,78 @@ object Library {
         }
         // folder-scoped mode: only one folder tree belongs in the library
         val prefs = context.getSharedPreferences("library", Context.MODE_PRIVATE)
-        val filtered = if (prefs.getString("folder_mode", "all") == "folder") {
+        val scoped = if (prefs.getString("folder_mode", "all") == "folder") {
             val prefix = prefs.getString("folder_path", "") ?: ""
             if (prefix.isNotBlank()) out.filter { it.path.startsWith(prefix) } else out
         } else out
+        // tracks the user removed from the library stay hidden across rescans
+        val hidden = hiddenPaths(context)
+        val filtered = if (hidden.isEmpty()) scoped else scoped.filter { it.path !in hidden }
         val sorted = filtered.sortedBy { it.title.lowercase() }
         tracks = sorted
         return sorted
+    }
+
+    // ---- Removed-from-library (hidden) tracks ------------------------------
+    // The file stays on disk; only the path is remembered here so scans
+    // filter it out until the user restores it from Settings.
+
+    fun hiddenPaths(context: Context): Set<String> {
+        val prefs = context.getSharedPreferences("library", Context.MODE_PRIVATE)
+        return prefs.getStringSet("hidden_paths", emptySet())?.toSet() ?: emptySet()
+    }
+
+    fun hideTrack(context: Context, track: Track) {
+        val prefs = context.getSharedPreferences("library", Context.MODE_PRIVATE)
+        val next = hiddenPaths(context).toMutableSet()
+        next.add(track.path)
+        prefs.edit().putStringSet("hidden_paths", next).apply()
+        tracks = tracks.filter { it.path != track.path }
+    }
+
+    fun restoreAllHidden(context: Context) {
+        val prefs = context.getSharedPreferences("library", Context.MODE_PRIVATE)
+        prefs.edit().remove("hidden_paths").apply()
+    }
+
+    private fun unhide(context: Context, path: String) {
+        val prefs = context.getSharedPreferences("library", Context.MODE_PRIVATE)
+        val next = hiddenPaths(context).toMutableSet()
+        if (next.remove(path)) {
+            prefs.edit().putStringSet("hidden_paths", next).apply()
+        }
+    }
+
+    fun removeFromTracks(path: String) {
+        tracks = tracks.filter { it.path != path }
+    }
+
+    /**
+     * Delete a track's file from the device. Plain file delete first (the
+     * app can hold all-files access), MediaStore delete as the fallback.
+     * Also drops the path from the in-memory library and the hidden set.
+     * Returns true when the file is gone afterwards.
+     */
+    fun deleteFile(context: Context, track: Track): Boolean {
+        val f = File(track.path)
+        if (f.exists()) {
+            try { f.delete() } catch (e: Exception) { }
+        }
+        if (f.exists()) {
+            try {
+                context.contentResolver.delete(
+                    MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+                    "${MediaStore.Audio.Media.DATA} = ?",
+                    arrayOf(track.path)
+                )
+            } catch (e: Exception) { }
+        }
+        val gone = !f.exists()
+        if (gone) {
+            removeFromTracks(track.path)
+            unhide(context, track.path)
+        }
+        return gone
     }
 
     /** Filesystem path for a document-tree URI (primary volume or an SD card volume). */

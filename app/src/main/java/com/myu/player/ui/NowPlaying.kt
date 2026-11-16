@@ -67,6 +67,7 @@ import androidx.compose.ui.unit.sp
 import com.myu.player.core.Id3
 import com.myu.player.core.Library
 import com.myu.player.core.PlayerState
+import com.myu.player.core.RepeatMode
 import com.myu.player.core.Track
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -258,7 +259,11 @@ fun NowPlayingScreen(actions: NowPlayingActions, onBack: () -> Unit, onOpenSetti
                 }
                 Spacer(Modifier.height(8.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = { PlayerState.shuffle = !PlayerState.shuffle }) {
+                    IconButton(onClick = {
+                        PlayerState.shuffle = !PlayerState.shuffle
+                        context.getSharedPreferences("playback", android.content.Context.MODE_PRIVATE)
+                            .edit().putBoolean("shuffle", PlayerState.shuffle).apply()
+                    }) {
                         Icon(
                             Icons.Filled.Shuffle, contentDescription = "Shuffle",
                             tint = if (PlayerState.shuffle) Tokens.TextPrimary else Tokens.TextMuted
@@ -291,11 +296,25 @@ fun NowPlayingScreen(actions: NowPlayingActions, onBack: () -> Unit, onOpenSetti
                             tint = Tokens.TextPrimary, modifier = Modifier.size(34.dp)
                         )
                     }
-                    IconButton(onClick = { PlayerState.repeatOne = !PlayerState.repeatOne }) {
+                    // 3-state loop: OFF (dim Repeat) → ALL (lit Repeat) →
+                    // ONE (lit RepeatOne) → OFF. Same slot in the row.
+                    IconButton(onClick = {
+                        PlayerState.repeatMode = when (PlayerState.repeatMode) {
+                            RepeatMode.OFF -> RepeatMode.ALL
+                            RepeatMode.ALL -> RepeatMode.ONE
+                            RepeatMode.ONE -> RepeatMode.OFF
+                        }
+                        context.getSharedPreferences("playback", android.content.Context.MODE_PRIVATE)
+                            .edit().putString("repeat_mode", PlayerState.repeatMode.name).apply()
+                    }) {
                         Icon(
-                            if (PlayerState.repeatOne) Icons.Filled.RepeatOne else Icons.Filled.Repeat,
-                            contentDescription = "Repeat",
-                            tint = if (PlayerState.repeatOne) Tokens.TextPrimary else Tokens.TextMuted
+                            if (PlayerState.repeatMode == RepeatMode.ONE) Icons.Filled.RepeatOne else Icons.Filled.Repeat,
+                            contentDescription = when (PlayerState.repeatMode) {
+                                RepeatMode.OFF -> "Repeat off"
+                                RepeatMode.ALL -> "Repeat all"
+                                RepeatMode.ONE -> "Repeat one"
+                            },
+                            tint = if (PlayerState.repeatMode == RepeatMode.OFF) Tokens.TextMuted else Tokens.TextPrimary
                         )
                     }
                 }

@@ -184,7 +184,24 @@ fun MusicApp() {
                 screen = Screen.Fixer(track)
             },
             store = store,
-            favoritesChanged = { }
+            favoritesChanged = { },
+            onTrackHidden = {
+                // Library.tracks already dropped it — just recompose the lists
+                scanVersion++
+            },
+            onTrackDeleted = { track ->
+                if (favorites.contains(track.path)) {
+                    val next = favorites - track.path
+                    favorites = next
+                    store.setFavorites(next)
+                }
+                // if it was playing or queued, the service drops it and
+                // skips/stops sanely
+                sendService(PlaybackService.ACTION_REMOVE_FROM_QUEUE) { intent ->
+                    intent.putExtra(PlaybackService.EXTRA_PATH, track.path)
+                }
+                scanVersion++
+            }
         )
     }
 

@@ -23,6 +23,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
@@ -31,6 +32,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.QueueMusic
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Shuffle
+import androidx.compose.material.icons.filled.Sort
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -44,6 +46,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -55,13 +58,20 @@ import com.myu.player.core.Library
 import com.myu.player.core.PlayerState
 import com.myu.player.core.PlaylistStore
 import com.myu.player.core.Track
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /** Actions the library screens can ask the activity to perform. */
 class LibraryActions(
     val playQueue: (List<Track>, Int) -> Unit,
     val openFixer: (Track) -> Unit,
     val store: PlaylistStore,
-    val favoritesChanged: () -> Unit
+    val favoritesChanged: () -> Unit,
+    /** Track hidden via "Remove from library" (file kept on disk). */
+    val onTrackHidden: (Track) -> Unit = {},
+    /** Track's file deleted via "Delete file" (already gone from disk). */
+    val onTrackDeleted: (Track) -> Unit = {}
 )
 
 @Composable
@@ -73,8 +83,11 @@ fun TrackRow(
     onToggleFavorite: () -> Unit,
     actions: LibraryActions
 ) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val rowScope = rememberCoroutineScope()
     var menu by remember { mutableStateOf(false) }
     var playlistPicker by remember { mutableStateOf(false) }
+    var confirmDelete by remember { mutableStateOf(false) }
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -129,8 +142,65 @@ fun TrackRow(
                     text = { Text("Add to playlist") },
                     onClick = { menu = false; playlistPicker = true }
                 )
+                DropdownMenuItem(
+                    text = { Text("Remove from library") },
+                    onClick = {
+                        menu = false
+                        Library.hideTrack(context, track)
+                        actions.onTrackHidden(track)
+                        android.widget.Toast.makeText(
+                            context, "Removed from library — file kept on device",
+                            android.widget.Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                )
+                DropdownMenuItem(
+                    text = { Text("Delete file", color = Tokens.Danger) },
+                    onClick = { menu = false; confirmDelete = true }
+                )
             }
         }
+    }
+    if (confirmDelete) {
+        AlertDialog(
+            onDismissRequest = { confirmDelete = false },
+            title = { Text("Delete file?") },
+            text = {
+                Text("Delete “${track.title}” from the device? This can't be undone.")
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmDelete = false
+                    rowScope.launch {
+                        val deleted = withContext(Dispatchers.IO) {
+                            Library.deleteFile(context, track)
+                        }
+                        if (deleted) {
+                            // drop dead references: playlists keep no ghosts
+                            val all = actions.store.playlists()
+                            var changed = false
+                            for (pl in all) {
+                                if (pl.paths.remove(track.path)) changed = true
+                            }
+                            if (changed) actions.store.setPlaylists(all)
+                            actions.onTrackDeleted(track)
+                            android.widget.Toast.makeText(
+                                context, "File deleted",
+                                android.widget.Toast.LENGTH_SHORT
+                            ).show()
+                        } else {
+                            android.widget.Toast.makeText(
+                                context, "Couldn't delete the file",
+                                android.widget.Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    }
+                }) { Text("Delete", color = Tokens.Danger) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDelete = false }) { Text("Cancel") }
+            }
+        )
     }
     if (playlistPicker) {
         val lists = actions.store.playlists()
@@ -159,42 +229,101 @@ fun TrackRow(
 
 @Composable
 fun TracksTab(actions: LibraryActions, favorites: Set<String>, onFavorites: (Set<String>) -> Unit) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val uiPrefs = remember {
+        context.getSharedPreferences("ui", android.content.Context.MODE_PRIVATE)
+    }
     var query by remember { mutableStateOf("") }
     var favOnly by remember { mutableStateOf(false) }
+    // Sort choice: "title" (default) / "artist" / "recent" — persisted so
+    // it survives restarts and rescans.
+    var sort by remember { mutableStateOf(uiPrefs.getString("track_sort", "title") ?: "title") }
+    var sortMenu by remember { mutableStateOf(false) }
     val all = Library.tracks
-    val shown = all.filter {
+    val filtered = all.filter {
         (!favOnly || favorites.contains(it.path)) &&
             (query.isBlank() || it.title.contains(query, true) || it.artist.contains(query, true))
     }
+    val shown = when (sort) {
+        "artist" -> filtered.sortedWith(
+            compareBy({ it.artist.lowercase() }, { it.title.lowercase() })
+        )
+        "recent" -> filtered.sortedByDescending { it.modifiedMs }
+        else -> filtered.sortedBy { it.title.lowercase() }
+    }
     Column(Modifier.fillMaxSize()) {
-        OutlinedTextField(
-            value = query,
-            onValueChange = { query = it },
-            placeholder = { Text("Search your library", color = Tokens.TextMuted) },
-            leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null, tint = Tokens.TextMuted) },
-            trailingIcon = {
-                IconButton(onClick = { favOnly = !favOnly }) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            OutlinedTextField(
+                value = query,
+                onValueChange = { query = it },
+                placeholder = { Text("Search your library", color = Tokens.TextMuted) },
+                leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null, tint = Tokens.TextMuted) },
+                trailingIcon = {
+                    IconButton(onClick = { favOnly = !favOnly }) {
+                        Icon(
+                            if (favOnly) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
+                            contentDescription = "Favorites only",
+                            tint = if (favOnly) Tokens.TextPrimary else Tokens.TextMuted
+                        )
+                    }
+                },
+                singleLine = true,
+                shape = RoundedCornerShape(28.dp),
+                colors = TextFieldDefaults.colors(
+                    focusedContainerColor = Tokens.Surface,
+                    unfocusedContainerColor = Tokens.Surface,
+                    focusedTextColor = Tokens.TextPrimary,
+                    unfocusedTextColor = Tokens.TextPrimary,
+                    focusedIndicatorColor = androidx.compose.ui.graphics.Color.Transparent,
+                    unfocusedIndicatorColor = androidx.compose.ui.graphics.Color.Transparent
+                ),
+                modifier = Modifier.weight(1f)
+            )
+            Spacer(Modifier.width(8.dp))
+            Box {
+                IconButton(
+                    onClick = { sortMenu = true },
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(CircleShape)
+                        .background(Tokens.Surface)
+                ) {
                     Icon(
-                        if (favOnly) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
-                        contentDescription = "Favorites only",
-                        tint = if (favOnly) Tokens.TextPrimary else Tokens.TextMuted
+                        Icons.Filled.Sort, contentDescription = "Sort tracks",
+                        tint = Tokens.TextPrimary, modifier = Modifier.size(22.dp)
                     )
                 }
-            },
-            singleLine = true,
-            shape = RoundedCornerShape(28.dp),
-            colors = TextFieldDefaults.colors(
-                focusedContainerColor = Tokens.Surface,
-                unfocusedContainerColor = Tokens.Surface,
-                focusedTextColor = Tokens.TextPrimary,
-                unfocusedTextColor = Tokens.TextPrimary,
-                focusedIndicatorColor = androidx.compose.ui.graphics.Color.Transparent,
-                unfocusedIndicatorColor = androidx.compose.ui.graphics.Color.Transparent
-            ),
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 10.dp)
-        )
+                DropdownMenu(expanded = sortMenu, onDismissRequest = { sortMenu = false }) {
+                    listOf(
+                        "title" to "Title (A–Z)",
+                        "artist" to "Artist",
+                        "recent" to "Recently added"
+                    ).forEach { (key, label) ->
+                        DropdownMenuItem(
+                            text = { Text(label) },
+                            leadingIcon = {
+                                if (sort == key) {
+                                    Icon(
+                                        Icons.Filled.Check, contentDescription = "Selected",
+                                        tint = Tokens.TextPrimary, modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            },
+                            onClick = {
+                                sort = key
+                                uiPrefs.edit().putString("track_sort", key).apply()
+                                sortMenu = false
+                            }
+                        )
+                    }
+                }
+            }
+        }
         Row(
             Modifier
                 .fillMaxWidth()

@@ -24,7 +24,7 @@ import kotlin.random.Random
 /**
  * Playback engine: MediaPlayer + framework MediaSession (so Bluetooth and
  * wired headset buttons work), a media-style notification, audio focus,
- * shuffle / repeat-one, and a sleep timer. Widget buttons arrive as
+ * shuffle / repeat modes, and a sleep timer. Widget buttons arrive as
  * service intents with ACTION_* extras.
  */
 class PlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
@@ -56,6 +56,16 @@ class PlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
 
     override fun onCreate() {
         super.onCreate()
+        // Persisted playback modes (written by the Now Playing toggles).
+        // Repeat defaults to ALL — the pre-v0.3.3 queue always looped, and
+        // there was never a persisted repeatOne pref to migrate.
+        val modePrefs = getSharedPreferences("playback", MODE_PRIVATE)
+        PlayerState.shuffle = modePrefs.getBoolean("shuffle", false)
+        PlayerState.repeatMode = try {
+            RepeatMode.valueOf(modePrefs.getString("repeat_mode", "ALL") ?: "ALL")
+        } catch (e: Exception) {
+            RepeatMode.ALL
+        }
         val nm = getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(
             NotificationChannel(CHANNEL, "Playback", NotificationManager.IMPORTANCE_LOW)
@@ -104,6 +114,10 @@ class PlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
                     playAt(start.coerceIn(0, PlayerState.queue.size - 1))
                 }
             }
+            ACTION_REMOVE_FROM_QUEUE -> {
+                val path = intent.getStringExtra(EXTRA_PATH) ?: ""
+                if (path.isNotEmpty()) removeFromQueue(path)
+            }
             ACTION_TOGGLE -> if (PlayerState.isPlaying) pause() else play()
             ACTION_NEXT -> next()
             ACTION_PREV -> prev()
@@ -137,6 +151,34 @@ class PlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
             return
         }
         startForeground(NOTIF_ID, buildNotification(track))
+        MusicWidget.refresh(this)
+    }
+
+    /**
+     * A track's file was deleted from the library: drop it from the queue.
+     * If it was the current track, skip to the next one — or stop cleanly
+     * when nothing is left.
+     */
+    private fun removeFromQueue(path: String) {
+        val q = PlayerState.queue
+        val idx = q.indexOfFirst { it.path == path }
+        if (idx < 0) return
+        val wasCurrent = idx == PlayerState.index
+        val newQ = q.filterIndexed { i, _ -> i != idx }
+        PlayerState.queue = newQ
+        when {
+            newQ.isEmpty() -> {
+                PlayerState.index = -1
+                PlayerState.isPlaying = false
+                PlayerState.positionMs = 0
+                PlayerState.durationMs = 0
+                try { player?.reset() } catch (e: Exception) { }
+                pushState()
+                try { stopForeground(STOP_FOREGROUND_REMOVE) } catch (e: Exception) { }
+            }
+            wasCurrent -> playAt(idx.coerceAtMost(newQ.size - 1))
+            idx < PlayerState.index -> PlayerState.index -= 1
+        }
         MusicWidget.refresh(this)
     }
 
@@ -194,11 +236,34 @@ class PlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
     }
 
     private fun onTrackEnded() {
-        if (PlayerState.repeatOne) {
-            playAt(PlayerState.index)
-        } else {
-            next()
+        val q = PlayerState.queue
+        if (q.isEmpty()) return
+        when (PlayerState.repeatMode) {
+            RepeatMode.ONE -> playAt(PlayerState.index)
+            // ALL: advance with wrap (next() wraps, or jumps randomly
+            // when shuffle is on) — the queue loops forever.
+            RepeatMode.ALL -> next()
+            RepeatMode.OFF -> {
+                // Advance WITHOUT wrapping; at the last queue position
+                // the playback stops. With shuffle on this stays the
+                // simple rule: a track that ends while sitting at the
+                // last queue position ends playback; otherwise next()
+                // jumps randomly as usual.
+                if (PlayerState.index >= q.size - 1) {
+                    stopAtEnd()
+                } else if (PlayerState.shuffle) {
+                    next()
+                } else {
+                    playAt(PlayerState.index + 1)
+                }
+            }
         }
+    }
+
+    /** End of the queue with repeat OFF: pause and rewind to the start. */
+    private fun stopAtEnd() {
+        pause()
+        seekTo(0)
     }
 
     private fun requestFocus() {
@@ -311,7 +376,9 @@ class PlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
         const val ACTION_PREV = "com.myu.player.PREV"
         const val ACTION_SLEEP = "com.myu.player.SLEEP"
         const val ACTION_SEEK = "com.myu.player.SEEK"
+        const val ACTION_REMOVE_FROM_QUEUE = "com.myu.player.REMOVE_FROM_QUEUE"
         const val EXTRA_POSITION = "position"
+        const val EXTRA_PATH = "path"
         const val EXTRA_PATHS = "paths"
         const val EXTRA_INDEX = "index"
         const val EXTRA_MINUTES = "minutes"
