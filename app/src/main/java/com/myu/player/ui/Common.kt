@@ -2,9 +2,16 @@ package com.myu.player.ui
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -24,6 +31,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.Dp
@@ -81,13 +89,78 @@ object CoverCache {
     }
 }
 
+/**
+ * A clickable with gentle press feedback: the control scales down a
+ * touch while pressed and springs back on release. No ripple — the
+ * scale IS the feedback, which suits the filled-circle controls.
+ */
 @Composable
-fun CoverImage(track: Track, size: Dp, modifier: Modifier = Modifier, rounded: Boolean = true) {
+fun Modifier.clickableScale(onClick: () -> Unit): Modifier {
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) 0.92f else 1f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMedium
+        ),
+        label = "pressScale"
+    )
+    return this
+        .graphicsLayer { scaleX = scale; scaleY = scale }
+        .clickable(interactionSource = interaction, indication = null, onClick = onClick)
+}
+
+@Composable
+fun CoverImage(
+    track: Track,
+    size: Dp,
+    modifier: Modifier = Modifier,
+    rounded: Boolean = true,
+    crossfade: Boolean = false
+) {
+    val shape = if (rounded) Tokens.ThumbShape else RoundedCornerShape(0.dp)
+    if (crossfade) {
+        // Keep the previous cover on screen until the new track's cover
+        // has loaded, then fade between them — no pop on track change.
+        var displayed by remember { mutableStateOf(CoverCache.get(track.path)) }
+        LaunchedEffect(track.path) {
+            displayed = CoverCache.load(track)
+        }
+        Box(modifier.size(size)) {
+            Crossfade(
+                targetState = displayed,
+                animationSpec = tween(280),
+                label = "coverCrossfade"
+            ) { bmp ->
+                if (bmp != null) {
+                    Image(
+                        bitmap = bmp.asImageBitmap(),
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .size(size)
+                            .clip(shape)
+                    )
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .size(size)
+                            .clip(shape)
+                            .background(Tokens.SurfaceHigh),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Filled.MusicNote, contentDescription = null, tint = Tokens.TextMuted)
+                    }
+                }
+            }
+        }
+        return
+    }
     var bmp by remember(track.path) { mutableStateOf(CoverCache.get(track.path)) }
     LaunchedEffect(track.path) {
         if (bmp == null) bmp = CoverCache.load(track)
     }
-    val shape = if (rounded) Tokens.ThumbShape else RoundedCornerShape(0.dp)
     if (bmp != null) {
         Image(
             bitmap = bmp!!.asImageBitmap(),
@@ -127,7 +200,7 @@ fun CircleIconButton(
             .size(48.dp)
             .clip(CircleShape)
             .background(Tokens.SurfaceHighest)
-            .clickable { onClick() },
+            .clickableScale { onClick() },
         contentAlignment = Alignment.Center
     ) {
         Icon(

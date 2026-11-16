@@ -1,10 +1,11 @@
 package com.myu.player.ui
 
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.togetherWith
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -51,13 +52,14 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameMillis
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
@@ -91,7 +93,7 @@ fun NowPlayingScreen(actions: NowPlayingActions, onBack: () -> Unit, onOpenSetti
         if (track != null) {
             // ambient backdrop: the cover, blurred and darkened
             CoverImage(
-                track, 800.dp, rounded = false,
+                track, 800.dp, rounded = false, crossfade = true,
                 modifier = Modifier
                     .fillMaxSize()
                     .graphicsLayer {
@@ -145,12 +147,25 @@ fun NowPlayingScreen(actions: NowPlayingActions, onBack: () -> Unit, onOpenSetti
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Spacer(Modifier.height(8.dp))
-                val spin = rememberInfiniteTransition(label = "spin")
-                val angle by spin.animateFloat(
-                    initialValue = 0f, targetValue = 360f,
-                    animationSpec = infiniteRepeatable(tween(14000, easing = LinearEasing)),
-                    label = "angle"
-                )
+                // Continuous disc rotation: the angle is seeded from (and
+                // written back to) PlayerState.discAngle, so it NEVER
+                // restarts from zero — pausing freezes it in place, track
+                // changes keep it, and leaving/re-entering this screen
+                // resumes exactly where it stopped.
+                var angle by remember { mutableFloatStateOf(PlayerState.discAngle) }
+                LaunchedEffect(PlayerState.isPlaying) {
+                    if (!PlayerState.isPlaying) return@LaunchedEffect
+                    var last = -1L
+                    while (true) {
+                        withFrameMillis { ms ->
+                            if (last >= 0L) {
+                                angle = (angle + (ms - last).toFloat() * 360f / 14000f) % 360f
+                                PlayerState.discAngle = angle
+                            }
+                            last = ms
+                        }
+                    }
+                }
                 // Item 1: with lyrics open the cover shrinks SMALL so the
                 // lyrics board gets the room; closed, it claims the space.
                 val coverSize by androidx.compose.animation.core.animateDpAsState(
@@ -159,7 +174,7 @@ fun NowPlayingScreen(actions: NowPlayingActions, onBack: () -> Unit, onOpenSetti
                 )
                 if (boxMode) {
                     CoverImage(
-                        track, coverSize,
+                        track, coverSize, crossfade = true,
                         modifier = Modifier.clip(androidx.compose.foundation.shape.RoundedCornerShape(24.dp))
                     )
                 } else {
@@ -172,10 +187,10 @@ fun NowPlayingScreen(actions: NowPlayingActions, onBack: () -> Unit, onOpenSetti
                         contentAlignment = Alignment.Center
                     ) {
                         CoverImage(
-                            track, coverSize, rounded = false,
+                            track, coverSize, rounded = false, crossfade = true,
                             modifier = Modifier
                                 .clip(CircleShape)
-                                .rotate(if (PlayerState.isPlaying) angle else 0f)
+                                .graphicsLayer { rotationZ = angle }
                         )
                         // spindle hole, like a real record
                         Box(
@@ -259,6 +274,11 @@ fun NowPlayingScreen(actions: NowPlayingActions, onBack: () -> Unit, onOpenSetti
                 }
                 Spacer(Modifier.height(8.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
+                    // State tints ease between muted and lit instead of snapping.
+                    val shuffleTint by androidx.compose.animation.animateColorAsState(
+                        targetValue = if (PlayerState.shuffle) Tokens.TextPrimary else Tokens.TextMuted,
+                        animationSpec = tween(180), label = "shuffleTint"
+                    )
                     IconButton(onClick = {
                         PlayerState.shuffle = !PlayerState.shuffle
                         context.getSharedPreferences("playback", android.content.Context.MODE_PRIVATE)
@@ -266,10 +286,16 @@ fun NowPlayingScreen(actions: NowPlayingActions, onBack: () -> Unit, onOpenSetti
                     }) {
                         Icon(
                             Icons.Filled.Shuffle, contentDescription = "Shuffle",
-                            tint = if (PlayerState.shuffle) Tokens.TextPrimary else Tokens.TextMuted
+                            tint = shuffleTint
                         )
                     }
-                    IconButton(onClick = actions.prev, modifier = Modifier.size(52.dp)) {
+                    Box(
+                        Modifier
+                            .size(52.dp)
+                            .clip(CircleShape)
+                            .clickableScale { actions.prev() },
+                        contentAlignment = Alignment.Center
+                    ) {
                         Icon(
                             Icons.Filled.SkipPrevious, contentDescription = "Previous",
                             tint = Tokens.TextPrimary, modifier = Modifier.size(34.dp)
@@ -279,25 +305,48 @@ fun NowPlayingScreen(actions: NowPlayingActions, onBack: () -> Unit, onOpenSetti
                         Modifier
                             .size(72.dp)
                             .clip(CircleShape)
-                            .background(Tokens.TextPrimary),
+                            .background(Tokens.TextPrimary)
+                            .clickableScale { actions.toggle() },
                         contentAlignment = Alignment.Center
                     ) {
-                        IconButton(onClick = actions.toggle, modifier = Modifier.size(72.dp)) {
+                        AnimatedContent(
+                            targetState = PlayerState.isPlaying,
+                            transitionSpec = {
+                                (fadeIn(tween(140)) + scaleIn(initialScale = 0.75f, animationSpec = tween(140))) togetherWith
+                                    fadeOut(tween(90))
+                            },
+                            label = "playIcon"
+                        ) { playing ->
                             Icon(
-                                if (PlayerState.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                                if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow,
                                 contentDescription = "Play or pause", tint = Tokens.Bg,
                                 modifier = Modifier.size(40.dp)
                             )
                         }
                     }
-                    IconButton(onClick = actions.next, modifier = Modifier.size(52.dp)) {
+                    Box(
+                        Modifier
+                            .size(52.dp)
+                            .clip(CircleShape)
+                            .clickableScale { actions.next() },
+                        contentAlignment = Alignment.Center
+                    ) {
                         Icon(
                             Icons.Filled.SkipNext, contentDescription = "Next",
                             tint = Tokens.TextPrimary, modifier = Modifier.size(34.dp)
                         )
                     }
                     // 3-state loop: OFF (dim Repeat) → ALL (lit Repeat) →
-                    // ONE (lit RepeatOne) → OFF. Same slot in the row.
+                    // ONE (lit RepeatOne) → OFF. Same slot in the row; the
+                    // icon crossfades and the tint eases on every change.
+                    val repeatTint by androidx.compose.animation.animateColorAsState(
+                        targetValue = if (PlayerState.repeatMode == RepeatMode.OFF) {
+                            Tokens.TextMuted
+                        } else {
+                            Tokens.TextPrimary
+                        },
+                        animationSpec = tween(180), label = "repeatTint"
+                    )
                     IconButton(onClick = {
                         PlayerState.repeatMode = when (PlayerState.repeatMode) {
                             RepeatMode.OFF -> RepeatMode.ALL
@@ -307,15 +356,23 @@ fun NowPlayingScreen(actions: NowPlayingActions, onBack: () -> Unit, onOpenSetti
                         context.getSharedPreferences("playback", android.content.Context.MODE_PRIVATE)
                             .edit().putString("repeat_mode", PlayerState.repeatMode.name).apply()
                     }) {
-                        Icon(
-                            if (PlayerState.repeatMode == RepeatMode.ONE) Icons.Filled.RepeatOne else Icons.Filled.Repeat,
-                            contentDescription = when (PlayerState.repeatMode) {
-                                RepeatMode.OFF -> "Repeat off"
-                                RepeatMode.ALL -> "Repeat all"
-                                RepeatMode.ONE -> "Repeat one"
+                        AnimatedContent(
+                            targetState = PlayerState.repeatMode,
+                            transitionSpec = {
+                                fadeIn(tween(140)) togetherWith fadeOut(tween(90))
                             },
-                            tint = if (PlayerState.repeatMode == RepeatMode.OFF) Tokens.TextMuted else Tokens.TextPrimary
-                        )
+                            label = "repeatIcon"
+                        ) { mode ->
+                            Icon(
+                                if (mode == RepeatMode.ONE) Icons.Filled.RepeatOne else Icons.Filled.Repeat,
+                                contentDescription = when (mode) {
+                                    RepeatMode.OFF -> "Repeat off"
+                                    RepeatMode.ALL -> "Repeat all"
+                                    RepeatMode.ONE -> "Repeat one"
+                                },
+                                tint = repeatTint
+                            )
+                        }
                     }
                 }
                 Spacer(Modifier.height(12.dp))

@@ -33,6 +33,7 @@ import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.Timer
+import androidx.compose.material.icons.filled.Widgets
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
@@ -199,6 +200,31 @@ fun SettingsScreen(onBack: () -> Unit, onRescan: () -> Unit) {
                         )
                     }
                 }
+            }
+        }
+
+        SectionCard(Icons.Filled.Widgets, "Widget") {
+            val widgetPrefs = remember {
+                context.getSharedPreferences("widget", android.content.Context.MODE_PRIVATE)
+            }
+            var showLyrics by remember { mutableStateOf(widgetPrefs.getBoolean("show_lyrics", false)) }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Show lyrics on widget", color = Tokens.TextPrimary, fontSize = 14.sp)
+                    Text(
+                        "One lyric line under the artist on the home-screen widget, " +
+                            "estimated from playback progress — the embedded lyrics aren't " +
+                            "time-synced, so treat it as a mood, not a teleprompter.",
+                        color = Tokens.TextMuted, fontSize = 12.sp,
+                        modifier = Modifier.padding(top = 4.dp)
+                    )
+                }
+                Spacer(Modifier.width(10.dp))
+                Switch(checked = showLyrics, onCheckedChange = {
+                    showLyrics = it
+                    widgetPrefs.edit().putBoolean("show_lyrics", it).apply()
+                    com.myu.player.core.MusicWidget.refresh(context)
+                })
             }
         }
 

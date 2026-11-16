@@ -81,7 +81,8 @@ fun TrackRow(
     isFavorite: Boolean,
     onClick: () -> Unit,
     onToggleFavorite: () -> Unit,
-    actions: LibraryActions
+    actions: LibraryActions,
+    modifier: Modifier = Modifier
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val rowScope = rememberCoroutineScope()
@@ -89,7 +90,7 @@ fun TrackRow(
     var playlistPicker by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 12.dp, vertical = 3.dp)
             .clip(RoundedCornerShape(14.dp))
@@ -354,6 +355,7 @@ fun TracksTab(actions: LibraryActions, favorites: Set<String>, onFavorites: (Set
             ) {
                 items(shown, key = { it.path }) { track ->
                     TrackRow(
+                        modifier = Modifier.animateItem(),
                         track = track,
                         isCurrent = PlayerState.current?.path == track.path,
                         isFavorite = favorites.contains(track.path),
@@ -407,6 +409,7 @@ private fun GroupTab(
             LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 12.dp)) {
                 items(list, key = { it.path }) { track ->
                     TrackRow(
+                        modifier = Modifier.animateItem(),
                         track = track,
                         isCurrent = PlayerState.current?.path == track.path,
                         isFavorite = favorites.contains(track.path),
@@ -437,6 +440,7 @@ private fun GroupTab(
         gridItems(groups.entries.sortedBy { it.key.lowercase() }.toList(), key = { it.key }) { (name, list) ->
             Column(
                 Modifier
+                    .animateItem()
                     .clip(Tokens.CardShape)
                     .background(Tokens.Surface)
                     .clickable { open = name }
@@ -489,6 +493,7 @@ fun PlaylistsTab(actions: LibraryActions, favorites: Set<String>, onFavorites: (
                 LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 12.dp)) {
                     items(tracks, key = { it.path }) { track ->
                         TrackRow(
+                            modifier = Modifier.animateItem(),
                             track = track,
                             isCurrent = PlayerState.current?.path == track.path,
                             isFavorite = favorites.contains(track.path),
@@ -529,6 +534,7 @@ fun PlaylistsTab(actions: LibraryActions, favorites: Set<String>, onFavorites: (
                 items(lists, key = { it.name }) { pl ->
                     Row(
                         Modifier
+                            .animateItem()
                             .fillMaxWidth()
                             .padding(horizontal = 12.dp, vertical = 3.dp)
                             .clip(RoundedCornerShape(14.dp))

@@ -9,6 +9,14 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
@@ -41,6 +49,7 @@ import androidx.compose.material3.TabRowDefaults
 import androidx.compose.material3.TabRowDefaults.tabIndicatorOffset
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -56,7 +65,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.myu.player.core.Library
+import com.myu.player.core.MusicWidget
 import com.myu.player.core.PlaybackService
 import com.myu.player.core.PlayerState
 import com.myu.player.core.PlaylistStore
@@ -64,6 +77,7 @@ import com.myu.player.core.Track
 import com.myu.player.ui.AlbumsTab
 import com.myu.player.ui.ArtistsTab
 import com.myu.player.ui.CoverImage
+import com.myu.player.ui.clickableScale
 import com.myu.player.ui.FixerScreen
 import com.myu.player.ui.FoldersTab
 import com.myu.player.ui.LibraryActions
@@ -79,6 +93,7 @@ import kotlinx.coroutines.withContext
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        handleWidgetIntent(intent)
         setContent {
             androidx.compose.material3.MaterialTheme(
                 colorScheme = androidx.compose.material3.darkColorScheme(
@@ -101,6 +116,23 @@ class MainActivity : ComponentActivity() {
             ) {
                 MusicApp()
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleWidgetIntent(intent)
+    }
+
+    /** Widget card taps ask for Now Playing; MusicApp honors the request
+     *  when something is actually loaded. */
+    private fun handleWidgetIntent(intent: Intent?) {
+        if (intent?.getBooleanExtra(
+                com.myu.player.core.MusicWidget.EXTRA_OPEN_NOW_PLAYING, false
+            ) == true
+        ) {
+            PlayerState.nowPlayingRequests++
         }
     }
 }
@@ -167,6 +199,46 @@ fun MusicApp() {
         ContextCompat.startForegroundService(context, intent)
     }
 
+    // --- Resume sweep -------------------------------------------------------
+    // Every time the app comes back to the foreground, drop indexed tracks
+    // whose files were deleted outside the app (stat-only, fast), reload
+    // favorites (the widget heart writes the same store), and clean any
+    // stale queue entries through the service.
+    var resumeTick by remember { mutableStateOf(0) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) resumeTick++
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    LaunchedEffect(resumeTick) {
+        if (resumeTick == 0) return@LaunchedEffect
+        val dropped = withContext(Dispatchers.IO) { Library.pruneMissing() }
+        favorites = store.favorites()
+        if (dropped.isNotEmpty()) {
+            for (path in dropped) {
+                if (PlayerState.queue.any { it.path == path }) {
+                    sendService(PlaybackService.ACTION_REMOVE_FROM_QUEUE) { intent ->
+                        intent.putExtra(PlaybackService.EXTRA_PATH, path)
+                    }
+                }
+            }
+            scanVersion++
+        }
+    }
+
+    // Widget taps ask for Now Playing — honor it when something is loaded.
+    LaunchedEffect(PlayerState.nowPlayingRequests) {
+        if (PlayerState.nowPlayingRequests > 0 && PlayerState.current != null) {
+            screen = Screen.NowPlaying
+        }
+    }
+
+    // The widget heart mirrors favorites — keep it in sync with in-app changes.
+    LaunchedEffect(favorites) { MusicWidget.refresh(context) }
+
     val libraryActions = remember {
         LibraryActions(
             playQueue = { list, index ->
@@ -186,8 +258,11 @@ fun MusicApp() {
             store = store,
             favoritesChanged = { },
             onTrackHidden = {
-                // Library.tracks already dropped it — just recompose the lists
+                // Library.tracks already dropped it in-memory — recompose
+                // now, then run a real rescan so the lists are re-derived
+                // from disk truth (the track is verifiably gone).
                 scanVersion++
+                rescan()
             },
             onTrackDeleted = { track ->
                 if (favorites.contains(track.path)) {
@@ -201,6 +276,7 @@ fun MusicApp() {
                     intent.putExtra(PlaybackService.EXTRA_PATH, track.path)
                 }
                 scanVersion++
+                rescan()
             }
         )
     }
@@ -234,7 +310,24 @@ fun MusicApp() {
             .fillMaxSize()
             .background(Color.Black)
     ) {
-        when (val s = screen) {
+        // Screen transitions: Now Playing rises from the bottom (the
+        // mini-player "expands" into it), everything else crossfades.
+        AnimatedContent(
+            targetState = screen,
+            transitionSpec = {
+                when {
+                    targetState is Screen.NowPlaying ->
+                        (slideInVertically(tween(280)) { it / 3 } + fadeIn(tween(280))) togetherWith
+                            fadeOut(tween(190))
+                    initialState is Screen.NowPlaying ->
+                        fadeIn(tween(230)) togetherWith
+                            (slideOutVertically(tween(230)) { it / 3 } + fadeOut(tween(230)))
+                    else -> fadeIn(tween(200)) togetherWith fadeOut(tween(150))
+                }
+            },
+            label = "screenTransition"
+        ) { s ->
+        when (s) {
             is Screen.Fixer -> FixerScreen(
                 track = s.track,
                 onBack = { screen = fixerFrom },
@@ -334,26 +427,24 @@ fun MusicApp() {
                                 Text("Scanning your music…", color = Color.Gray)
                             }
                         } else {
-                            when (tab) {
-                                0 -> TracksTab(libraryActions, favorites) { next ->
+                            // Tab switches crossfade instead of cutting.
+                            AnimatedContent(
+                                targetState = tab,
+                                transitionSpec = {
+                                    fadeIn(tween(170)) togetherWith fadeOut(tween(110))
+                                },
+                                label = "tabTransition"
+                            ) { t ->
+                                val onFav = { next: Set<String> ->
                                     favorites = next
                                     store.setFavorites(next)
                                 }
-                                1 -> AlbumsTab(libraryActions, favorites) { next ->
-                                    favorites = next
-                                    store.setFavorites(next)
-                                }
-                                2 -> PlaylistsTab(libraryActions, favorites) { next ->
-                                    favorites = next
-                                    store.setFavorites(next)
-                                }
-                                3 -> ArtistsTab(libraryActions, favorites) { next ->
-                                    favorites = next
-                                    store.setFavorites(next)
-                                }
-                                else -> FoldersTab(libraryActions, favorites) { next ->
-                                    favorites = next
-                                    store.setFavorites(next)
+                                when (t) {
+                                    0 -> TracksTab(libraryActions, favorites, onFav)
+                                    1 -> AlbumsTab(libraryActions, favorites, onFav)
+                                    2 -> PlaylistsTab(libraryActions, favorites, onFav)
+                                    3 -> ArtistsTab(libraryActions, favorites, onFav)
+                                    else -> FoldersTab(libraryActions, favorites, onFav)
                                 }
                             }
                         }
@@ -367,6 +458,7 @@ fun MusicApp() {
                     }
                 }
             }
+        }
         }
     }
 }
@@ -397,7 +489,7 @@ private fun MiniPlayer(onOpen: () -> Unit, onToggle: () -> Unit, onNext: () -> U
             Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            CoverImage(track, 46.dp, modifier = Modifier.clip(CircleShape))
+            CoverImage(track, 46.dp, crossfade = true, modifier = Modifier.clip(CircleShape))
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
                 Text(track.title, color = Color.White, fontSize = 14.sp, maxLines = 1, fontWeight = FontWeight.Medium)
@@ -408,14 +500,23 @@ private fun MiniPlayer(onOpen: () -> Unit, onToggle: () -> Unit, onNext: () -> U
                     .size(42.dp)
                     .clip(CircleShape)
                     .background(Color.White)
-                    .clickable { onToggle() },
+                    .clickableScale { onToggle() },
                 contentAlignment = Alignment.Center
             ) {
-                Icon(
-                    if (PlayerState.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                    contentDescription = "Play or pause", tint = Color.Black,
-                    modifier = Modifier.size(22.dp)
-                )
+                AnimatedContent(
+                    targetState = PlayerState.isPlaying,
+                    transitionSpec = {
+                        (fadeIn(tween(140)) + scaleIn(initialScale = 0.75f, animationSpec = tween(140))) togetherWith
+                            fadeOut(tween(90))
+                    },
+                    label = "miniPlayIcon"
+                ) { playing ->
+                    Icon(
+                        if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                        contentDescription = "Play or pause", tint = Color.Black,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
             }
             IconButton(onClick = onNext) {
                 Icon(Icons.Filled.SkipNext, contentDescription = "Next", tint = Color.White)

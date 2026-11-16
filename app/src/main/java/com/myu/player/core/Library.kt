@@ -140,6 +140,26 @@ object Library {
     }
 
     /**
+     * Stale-track sweep: drop in-memory tracks whose files no longer
+     * exist on disk (deleted outside the app — file manager, another
+     * player, a cable sync). Stat-only, so it stays fast for ~450
+     * tracks. Hidden (removed-from-library) tracks are not in [tracks]
+     * and their hidden-set entries are deliberately left alone.
+     * Returns the dropped paths so callers can clean the queue too.
+     */
+    fun pruneMissing(): List<String> {
+        val before = tracks
+        if (before.isEmpty()) return emptyList()
+        val kept = ArrayList<Track>(before.size)
+        val dropped = ArrayList<String>()
+        for (t in before) {
+            if (File(t.path).exists()) kept.add(t) else dropped.add(t.path)
+        }
+        if (dropped.isNotEmpty()) tracks = kept
+        return dropped
+    }
+
+    /**
      * Delete a track's file from the device. Plain file delete first (the
      * app can hold all-files access), MediaStore delete as the fallback.
      * Also drops the path from the in-memory library and the hidden set.

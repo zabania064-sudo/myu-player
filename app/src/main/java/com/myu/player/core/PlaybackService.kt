@@ -36,11 +36,18 @@ class PlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
     private val handler = Handler(Looper.getMainLooper())
     private var sleepDeadline = 0L
 
+    // Widget lyric line: refreshed on a light ~4s tick, only while playing
+    // and only when the user turned "Show lyrics on widget" on.
+    private var lastWidgetLyricMs = 0L
+    private var lyricTrackPath: String? = null
+    private var lyricTrackHasLyrics = false
+
     private val ticker = object : Runnable {
         override fun run() {
             player?.let {
                 if (it.isPlaying) PlayerState.positionMs = it.currentPosition.toLong()
             }
+            maybeRefreshWidgetLyrics()
             if (sleepDeadline > 0) {
                 val left = ((sleepDeadline - System.currentTimeMillis()) / 60000).toInt() + 1
                 PlayerState.sleepMinutesLeft = maxOf(0, left)
@@ -117,6 +124,16 @@ class PlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
             ACTION_REMOVE_FROM_QUEUE -> {
                 val path = intent.getStringExtra(EXTRA_PATH) ?: ""
                 if (path.isNotEmpty()) removeFromQueue(path)
+            }
+            ACTION_TOGGLE_FAVORITE -> {
+                val path = intent.getStringExtra(EXTRA_PATH) ?: ""
+                if (path.isNotEmpty()) {
+                    val store = PlaylistStore(this)
+                    val favs = store.favorites()
+                    if (!favs.add(path)) favs.remove(path)
+                    store.setFavorites(favs)
+                    MusicWidget.refresh(this)
+                }
             }
             ACTION_TOGGLE -> if (PlayerState.isPlaying) pause() else play()
             ACTION_NEXT -> next()
@@ -233,6 +250,30 @@ class PlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
     fun seekTo(pos: Long) {
         player?.seekTo(pos.toInt())
         PlayerState.positionMs = pos
+        // a seek moves the estimated widget lyric line — refresh it now
+        if (MusicWidget.widgetLyricsOn(this)) MusicWidget.refresh(this)
+    }
+
+    /**
+     * Widget lyric tick: while playing, with the lyrics toggle on, push a
+     * fresh widget build every ~4s so the estimated line advances. Tracks
+     * without embedded lyrics never trigger refreshes.
+     */
+    private fun maybeRefreshWidgetLyrics() {
+        if (!PlayerState.isPlaying) return
+        val track = PlayerState.current ?: return
+        if (!MusicWidget.widgetLyricsOn(this)) return
+        if (lyricTrackPath != track.path) {
+            lyricTrackPath = track.path
+            lyricTrackHasLyrics = Library.embeddedLyrics(track).any { it.text.isNotBlank() }
+            lastWidgetLyricMs = 0L
+        }
+        if (!lyricTrackHasLyrics) return
+        val now = System.currentTimeMillis()
+        if (now - lastWidgetLyricMs >= 4000) {
+            lastWidgetLyricMs = now
+            MusicWidget.refresh(this)
+        }
     }
 
     private fun onTrackEnded() {
@@ -377,6 +418,7 @@ class PlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
         const val ACTION_SLEEP = "com.myu.player.SLEEP"
         const val ACTION_SEEK = "com.myu.player.SEEK"
         const val ACTION_REMOVE_FROM_QUEUE = "com.myu.player.REMOVE_FROM_QUEUE"
+        const val ACTION_TOGGLE_FAVORITE = "com.myu.player.TOGGLE_FAVORITE"
         const val EXTRA_POSITION = "position"
         const val EXTRA_PATH = "path"
         const val EXTRA_PATHS = "paths"

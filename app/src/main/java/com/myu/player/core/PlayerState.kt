@@ -32,4 +32,17 @@ object PlayerState {
 
     /** MediaPlayer audio session, for the equalizer. 0 = none yet. */
     var audioSessionId: Int by mutableStateOf(0)
+
+    /**
+     * Now Playing disc rotation, kept OUTSIDE the composable so it never
+     * restarts from zero: the screen can leave and re-enter composition,
+     * the track can change, playback can pause — the angle just carries
+     * on from here. Plain var on purpose: it is read in the draw phase
+     * (graphicsLayer), not in composition.
+     */
+    var discAngle: Float = 0f
+
+    /** Widget "open the app" taps bump this when something is playing;
+     *  the UI watches it and jumps to Now Playing. */
+    var nowPlayingRequests: Int by mutableStateOf(0)
 }
