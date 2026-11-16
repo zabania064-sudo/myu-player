@@ -27,7 +27,12 @@ import kotlin.math.floor
  * dim = off, lit = on, and repeat cycles OFF → ALL → ONE.
  *
  * Three layouts share one set of view IDs, picked per widget instance
- * from its current size (AppWidgetManager options). ALL three fill
+ * from its current size (AppWidgetManager options). The standard and
+ * compact layouts each have a *_nolyric twin used when the lyric row
+ * is collapsed, in which the cover + title/artist group centers as a
+ * unit (in the shared layouts the text block centers above the
+ * controls instead and floats high against the cover — v0.3.8). ALL
+ * of them fill
  * their height by construction (weighted spacers / weighted areas —
  * the text block centers, the controls pin or spread along the
  * bottom), so no placement leaves a void: the standard layout is the
@@ -114,7 +119,28 @@ class MusicWidget : AppWidgetProvider() {
          * between, width >= 280dp is a full-size widget (standard);
          * anything narrower is a genuinely small slot (compact).
          */
-        private fun layoutFor(context: Context, appWidgetId: Int?): Int {
+        private fun layoutFor(context: Context, appWidgetId: Int?, lyricShown: Boolean): Int {
+            val base = baseLayoutFor(context, appWidgetId)
+            // Collapsed-lyrics variants (v0.3.8): in the shared standard
+            // and compact layouts the text column centers its block in
+            // the space above the bottom-pinned controls while the
+            // cover centers in the full height, so with the lyric row
+            // gone the title/artist block floated ~half a controls row
+            // above the cover's center. The *_nolyric layouts center
+            // the cover + title/artist group as a unit instead. The
+            // tall layout needs no variant: its text column already
+            // gravity-centers inside the same weighted row the cover
+            // centers in, in both states.
+            return when (base) {
+                R.layout.widget_music ->
+                    if (lyricShown) base else R.layout.widget_music_nolyric
+                R.layout.widget_music_compact ->
+                    if (lyricShown) base else R.layout.widget_music_compact_nolyric
+                else -> base
+            }
+        }
+
+        private fun baseLayoutFor(context: Context, appWidgetId: Int?): Int {
             if (appWidgetId == null) return R.layout.widget_music
             val opts = try {
                 AppWidgetManager.getInstance(context).getAppWidgetOptions(appWidgetId)
@@ -133,8 +159,21 @@ class MusicWidget : AppWidgetProvider() {
         }
 
         fun buildViews(context: Context, appWidgetId: Int?): RemoteViews {
-            val views = RemoteViews(context.packageName, layoutFor(context, appWidgetId))
             val track = PlayerState.current
+            // The lyric state is computed BEFORE the layout is picked:
+            // whether the lyric row will show decides between the
+            // shared layout and its collapsed variant (see layoutFor).
+            val versions = if (track != null) lyricsVersions(track) else emptyList()
+            val selected = if (track != null && widgetLyricsOn(context)) {
+                selectedLyricsEntry(context, versions)
+            } else {
+                null
+            }
+            val lyric = if (track != null && selected != null) lyricLine(track, selected) else null
+            val views = RemoteViews(
+                context.packageName,
+                layoutFor(context, appWidgetId, lyricShown = lyric != null && selected != null)
+            )
             views.setTextViewText(R.id.widget_title, track?.title ?: "Music")
             views.setTextViewText(R.id.widget_artist, track?.artist ?: "built by Myu")
             views.setImageViewResource(
@@ -177,14 +216,8 @@ class MusicWidget : AppWidgetProvider() {
             // embedded lyrics. No lyrics: no row, no placeholder. The
             // version chip rides next to the line when the track has
             // more than one lyrics version; a single-version track
-            // shows just the line.
-            val versions = if (track != null) lyricsVersions(track) else emptyList()
-            val selected = if (track != null && widgetLyricsOn(context)) {
-                selectedLyricsEntry(context, versions)
-            } else {
-                null
-            }
-            val lyric = if (track != null && selected != null) lyricLine(track, selected) else null
+            // shows just the line. (versions/selected/lyric were
+            // computed above, before the layout pick.)
             if (lyric != null && selected != null) {
                 views.setViewVisibility(R.id.widget_lyric_row, View.VISIBLE)
                 views.setTextViewText(R.id.widget_lyric, lyric)
