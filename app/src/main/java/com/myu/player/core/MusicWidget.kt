@@ -27,12 +27,27 @@ import kotlin.math.floor
  * dim = off, lit = on, and repeat cycles OFF → ALL → ONE.
  *
  * Three layouts share one set of view IDs, picked per widget instance
- * from its current size (AppWidgetManager options): the standard layout
- * fills its height with weighted spacers so the text block centers and
- * the controls pin to the bottom; tall placements (>= ~170dp high) get
- * a variant with a full-width bottom controls bar; narrow/short
- * placements get a compact variant with a smaller cover and buttons so
- * nothing clips at the 250x110dp minimum.
+ * from its current size (AppWidgetManager options). ALL three fill
+ * their height by construction (weighted spacers / weighted areas —
+ * the text block centers, the controls pin or spread along the
+ * bottom), so no placement leaves a void: the standard layout is the
+ * default for typical 4-wide widgets; tall placements (>= ~168dp
+ * high) get a variant with a full-width bottom controls bar; narrow
+ * or very short placements get a compact variant with a smaller cover
+ * and buttons so nothing clips at the 250x110dp minimum. The six
+ * controls share their row's width evenly (weighted) in every
+ * variant, and the lyrics chevron is a badge-style overlay in the
+ * card's bottom-right corner, out of the row.
+ *
+ * Breakpoint history (v0.3.7): the old standard threshold (width >=
+ * 330dp) sat ABOVE what a full 4-cell widget actually reports on a
+ * 360dp-wide screen (~300–325dp once launcher insets are subtracted),
+ * and the tall threshold (170dp) sat above a 4x3 slot's ~157dp — so
+ * that exact placement fell through to compact, whose wrap_content
+ * column merely centered (dead space) around 22–26dp buttons
+ * (sardines). The thresholds below are re-derived from the sizes
+ * real placements report, and compact now fills vertically too, so
+ * even a borderline pick degrades gracefully.
  *
  * The cover follows the app's Disc⇄Box option (the "ui/box_mode" pref
  * Now Playing has used since v0.3.2), defaulting to Box: Box = square
@@ -43,15 +58,22 @@ import kotlin.math.floor
  * Optional lyric line ("widget/show_lyrics", default OFF): one line of
  * the track's embedded lyrics under the artist, chosen by progress
  * estimate — the lyrics are unsynced text, so the line index is
- * floor((position / duration) * lineCount), clamped. The chevron at the
- * end of the controls row flips that same pref from the widget itself,
- * and when the track has several lyrics versions a small chip next to
+ * floor((position / duration) * lineCount), clamped. The chevron in
+ * the card's bottom-right corner flips that same pref from the widget
+ * itself, and when the track has several lyrics versions a small chip next to
  * the line (JP / Rōmaji / EN) cycles them; the choice persists in
  * "widget/lyrics_lang" and falls back to the first version a track has.
  */
 class MusicWidget : AppWidgetProvider() {
+    // Provider callbacks run in a BroadcastReceiver: an exception here
+    // crashes the whole app process. Building views touches the
+    // library, the playlist store, and bitmap decoding — never let
+    // any of it throw out of a callback.
     override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) {
-        for (id in ids) manager.updateAppWidget(id, buildViews(context, id))
+        try {
+            for (id in ids) manager.updateAppWidget(id, buildViews(context, id))
+        } catch (e: Exception) {
+        }
     }
 
     override fun onAppWidgetOptionsChanged(
@@ -59,7 +81,10 @@ class MusicWidget : AppWidgetProvider() {
     ) {
         // A resize can cross a layout-variant threshold — rebuild so the
         // widget re-fills its new space immediately.
-        manager.updateAppWidget(id, buildViews(context, id))
+        try {
+            manager.updateAppWidget(id, buildViews(context, id))
+        } catch (e: Exception) {
+        }
     }
 
     companion object {
@@ -79,6 +104,15 @@ class MusicWidget : AppWidgetProvider() {
          * The host reports the size in the widget options (dp); when it
          * is unknown (no id, or a host that reports nothing) the
          * standard layout is the safe default — it fills any height.
+         *
+         * Thresholds are derived from what typical placements report
+         * on a 720x1600 (360dp-wide logical) phone: a 4x2 slot is
+         * ~300–330 wide x ~110–150 high, a 4x3 slot ~300–330 x
+         * ~155–260. Height decides first: under ~128dp only compact's
+         * 56dp cover fits the inner height; from ~168dp the tall
+         * variant's weighted top area + bottom bar takes over. In
+         * between, width >= 280dp is a full-size widget (standard);
+         * anything narrower is a genuinely small slot (compact).
          */
         private fun layoutFor(context: Context, appWidgetId: Int?): Int {
             if (appWidgetId == null) return R.layout.widget_music
@@ -91,8 +125,9 @@ class MusicWidget : AppWidgetProvider() {
             val h = opts.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 0)
             if (w <= 0 || h <= 0) return R.layout.widget_music
             return when {
-                h >= 170 -> R.layout.widget_music_tall
-                w >= 330 -> R.layout.widget_music
+                h < 128 -> R.layout.widget_music_compact
+                h >= 168 -> R.layout.widget_music_tall
+                w >= 280 -> R.layout.widget_music
                 else -> R.layout.widget_music_compact
             }
         }
@@ -162,9 +197,10 @@ class MusicWidget : AppWidgetProvider() {
             } else {
                 views.setViewVisibility(R.id.widget_lyric_row, View.GONE)
             }
-            // Expand/collapse chevron at the end of the controls row:
-            // ▾ while the lyrics section is off, ▴ while it is on. It
-            // drives the same "widget/show_lyrics" pref as Settings.
+            // Expand/collapse chevron, a badge-style overlay in the
+            // card's bottom-right corner: ▾ while the lyrics section
+            // is off, ▴ while it is on. It drives the same
+            // "widget/show_lyrics" pref as Settings.
             views.setTextViewText(
                 R.id.widget_lyrics_toggle,
                 if (widgetLyricsOn(context)) "▴" else "▾"

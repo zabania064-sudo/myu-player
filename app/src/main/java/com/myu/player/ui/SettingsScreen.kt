@@ -4,6 +4,7 @@ import android.content.Intent
 import android.media.audiofx.Equalizer
 import android.net.Uri
 import android.os.Environment
+import android.os.PowerManager
 import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
@@ -27,6 +28,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Album
+import androidx.compose.material.icons.filled.BatterySaver
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.GraphicEq
@@ -55,6 +57,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.myu.player.core.Backup
 import com.myu.player.core.Library
 import com.myu.player.core.PlayerState
@@ -199,6 +204,76 @@ fun SettingsScreen(onBack: () -> Unit, onRescan: () -> Unit) {
                             maxLines = 1, softWrap = false
                         )
                     }
+                }
+            }
+        }
+
+        SectionCard(Icons.Filled.BatterySaver, "Background playback") {
+            // ColorOS (OPPO) kills background apps aggressively — the
+            // usual reason playback "randomly closes" with the screen
+            // off. The battery-optimization exemption is the lifeline;
+            // offer it in-app so it takes one tap to grant.
+            val powerManager = remember {
+                context.getSystemService(android.content.Context.POWER_SERVICE) as? PowerManager
+            }
+            var exempt by remember {
+                mutableStateOf(
+                    powerManager?.isIgnoringBatteryOptimizations(context.packageName) ?: false
+                )
+            }
+            // Re-check when returning from the system exemption dialog.
+            val batteryLifecycle = LocalLifecycleOwner.current
+            DisposableEffect(batteryLifecycle) {
+                val observer = LifecycleEventObserver { _, event ->
+                    if (event == Lifecycle.Event.ON_RESUME) {
+                        exempt = powerManager
+                            ?.isIgnoringBatteryOptimizations(context.packageName) ?: false
+                    }
+                }
+                batteryLifecycle.lifecycle.addObserver(observer)
+                onDispose { batteryLifecycle.lifecycle.removeObserver(observer) }
+            }
+            if (exempt) {
+                Text(
+                    "Exempt from battery optimization — the system will " +
+                        "leave background playback alone.",
+                    color = Tokens.TextSecondary, fontSize = 13.sp
+                )
+            } else {
+                Text(
+                    "Not exempt. On OPPO/ColorOS the system can kill the " +
+                        "app while music plays in the background — the usual " +
+                        "cause of playback stopping with the screen off. " +
+                        "Grant the exemption so background playback survives.",
+                    color = Tokens.TextSecondary, fontSize = 13.sp
+                )
+                Spacer(Modifier.height(10.dp))
+                OutlinedButton(
+                    onClick = {
+                        try {
+                            context.startActivity(
+                                Intent(
+                                    Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                                    Uri.parse("package:" + context.packageName)
+                                )
+                            )
+                        } catch (e: Exception) {
+                            try {
+                                context.startActivity(
+                                    Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                                )
+                            } catch (e2: Exception) {
+                                Toast.makeText(
+                                    context,
+                                    "Open Settings → Battery → Music → Don't optimize",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            }
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Allow background playback")
                 }
             }
         }

@@ -21,7 +21,9 @@ import android.os.Looper
 import android.os.PowerManager
 import com.myu.player.MainActivity
 import com.myu.player.R
+import java.io.File
 import kotlin.random.Random
+import org.json.JSONArray
 
 /**
  * Playback engine: MediaPlayer + framework MediaSession (so Bluetooth and
@@ -60,6 +62,11 @@ class PlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
     private var lyricTrackPath: String? = null
     private var lyricTrackHasLyrics = false
 
+    // User-queue paths restored from prefs whose tracks can't be
+    // resolved yet because the library scan hasn't run in this
+    // process. Resolution is retried whenever the queue is touched.
+    private var pendingUserPaths: List<String> = emptyList()
+
     private val ticker = object : Runnable {
         override fun run() {
             player?.let {
@@ -91,6 +98,11 @@ class PlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
         } catch (e: Exception) {
             RepeatMode.ALL
         }
+        // The user queue survives process death: its ordered paths
+        // were persisted on every mutation. Resolve them against the
+        // library as soon as a scan has run in this process.
+        pendingUserPaths = loadPersistedUserPaths()
+        tryResolveUserQueue()
         val nm = getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(
             NotificationChannel(CHANNEL, "Playback", NotificationManager.IMPORTANCE_LOW)
@@ -130,6 +142,79 @@ class PlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
         handler.post(ticker)
     }
 
+    // ---- User queue (UP NEXT) -------------------------------------------
+    // PlayerState.userQueue is the pending list, in play order. It is
+    // persisted as an ordered JSON array of paths on EVERY mutation,
+    // so it survives process death; on create the paths are resolved
+    // back to Tracks once the library has been scanned.
+
+    private fun loadPersistedUserPaths(): List<String> {
+        val raw = getSharedPreferences("queue", MODE_PRIVATE)
+            .getString("user_queue_paths", null) ?: return emptyList()
+        return try {
+            val arr = JSONArray(raw)
+            (0 until arr.length()).map { arr.getString(it) }
+        } catch (e: Exception) {
+            emptyList()
+        }
+    }
+
+    private fun persistUserQueue() {
+        try {
+            val arr = JSONArray()
+            for (t in PlayerState.userQueue) arr.put(t.path)
+            getSharedPreferences("queue", MODE_PRIVATE).edit()
+                .putString("user_queue_paths", arr.toString()).apply()
+        } catch (e: Exception) {
+        }
+    }
+
+    private fun setUserQueue(list: List<Track>) {
+        PlayerState.userQueue = list
+        persistUserQueue()
+    }
+
+    /** Resolve restored paths once the library exists in this process. */
+    private fun tryResolveUserQueue() {
+        if (pendingUserPaths.isEmpty()) return
+        if (Library.tracks.isEmpty()) return
+        val byPath = Library.tracks.associateBy { it.path }
+        // Files deleted while we were dead drop out here — the queue
+        // never holds ghosts.
+        setUserQueue(pendingUserPaths.mapNotNull { byPath[it] })
+        pendingUserPaths = emptyList()
+    }
+
+    /** Resolve intent paths to tracks, skipping anything unindexed. */
+    private fun resolvePaths(paths: List<String>): List<Track> {
+        tryResolveUserQueue()
+        if (paths.isEmpty()) return emptyList()
+        val byPath = Library.tracks.associateBy { it.path }
+        return paths.mapNotNull { byPath[it] }
+    }
+
+    /**
+     * Pop the head of the user queue and play it. Missing files are
+     * skipped gracefully — the queue drains past them until something
+     * playable is found; if nothing is, natural advance takes over.
+     * Returns true when a user track started.
+     */
+    private fun consumeUserHead(): Boolean {
+        tryResolveUserQueue()
+        var q = PlayerState.userQueue
+        while (q.isNotEmpty()) {
+            val head = q.first()
+            q = q.drop(1)
+            if (File(head.path).exists()) {
+                setUserQueue(q)
+                playUserTrack(head)
+                return true
+            }
+        }
+        setUserQueue(q)
+        return false
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         // startForegroundService() demands a notification within seconds —
         // always post one, even for a bare toggle with nothing loaded yet.
@@ -144,9 +229,68 @@ class PlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
                 val start = intent.getIntExtra(EXTRA_INDEX, 0)
                 val byPath = Library.tracks.associateBy { it.path }
                 PlayerState.queue = paths.mapNotNull { byPath[it] }
+                PlayerState.queueSource = intent.getStringExtra(EXTRA_SOURCE) ?: ""
+                // A fresh natural list supersedes any user-queue
+                // detour that was playing; the pending user queue
+                // itself is kept and will play after this list's
+                // first track.
+                PlayerState.currentOverride = null
+                tryResolveUserQueue()
                 if (PlayerState.queue.isNotEmpty()) {
                     playAt(start.coerceIn(0, PlayerState.queue.size - 1))
                 }
+            }
+            ACTION_PLAY_NEXT -> {
+                val tracks = resolvePaths(
+                    intent.getStringArrayExtra(EXTRA_PATHS)?.toList() ?: emptyList()
+                )
+                if (tracks.isNotEmpty()) {
+                    setUserQueue(tracks + PlayerState.userQueue)
+                }
+            }
+            ACTION_ADD_TO_QUEUE -> {
+                val tracks = resolvePaths(
+                    intent.getStringArrayExtra(EXTRA_PATHS)?.toList() ?: emptyList()
+                )
+                if (tracks.isNotEmpty()) {
+                    setUserQueue(PlayerState.userQueue + tracks)
+                }
+            }
+            ACTION_REMOVE_USER_ITEM -> {
+                val pos = intent.getIntExtra(EXTRA_POSITION, -1)
+                val q = PlayerState.userQueue
+                if (pos in q.indices) {
+                    setUserQueue(q.filterIndexed { i, _ -> i != pos })
+                }
+            }
+            ACTION_MOVE_USER_ITEM -> {
+                val pos = intent.getIntExtra(EXTRA_POSITION, -1)
+                val to = pos + intent.getIntExtra(EXTRA_DELTA, 0)
+                val q = PlayerState.userQueue.toMutableList()
+                if (pos in q.indices && to in q.indices) {
+                    val item = q.removeAt(pos)
+                    q.add(to, item)
+                    setUserQueue(q)
+                }
+            }
+            ACTION_CLEAR_USER_QUEUE -> setUserQueue(emptyList())
+            ACTION_PLAY_USER_ITEM -> {
+                val pos = intent.getIntExtra(EXTRA_POSITION, -1)
+                val q = PlayerState.userQueue
+                if (pos in q.indices) {
+                    val item = q[pos]
+                    setUserQueue(q.filterIndexed { i, _ -> i != pos })
+                    if (File(item.path).exists()) {
+                        playUserTrack(item)
+                    } else {
+                        // ghost entry — fall back to a normal advance
+                        next()
+                    }
+                }
+            }
+            ACTION_JUMP_TO -> {
+                val i = intent.getIntExtra(EXTRA_INDEX, -1)
+                if (i in PlayerState.queue.indices) playAt(i)
             }
             ACTION_REMOVE_FROM_QUEUE -> {
                 val path = intent.getStringExtra(EXTRA_PATH) ?: ""
@@ -219,9 +363,8 @@ class PlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
         return START_STICKY
     }
 
-    fun playAt(i: Int) {
-        val track = PlayerState.queue.getOrNull(i) ?: return
-        PlayerState.index = i
+    /** Load and start a track file — the shared core of playAt/playUserTrack. */
+    private fun playPath(track: Track) {
         PlayerState.trackVersion++
         requestFocus()
         try {
@@ -243,32 +386,74 @@ class PlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
         MusicWidget.refresh(this)
     }
 
+    /** Play the natural-list track at [i]; ends any user-queue detour. */
+    fun playAt(i: Int) {
+        val track = PlayerState.queue.getOrNull(i) ?: return
+        PlayerState.index = i
+        PlayerState.currentOverride = null
+        playPath(track)
+    }
+
+    /**
+     * Play a user-queued track WITHOUT moving the natural index: the
+     * list's place (the anchor) is preserved, so when the user queue
+     * drains, natural advance resumes right after the anchor.
+     */
+    private fun playUserTrack(track: Track) {
+        PlayerState.currentOverride = track
+        playPath(track)
+    }
+
     /**
      * A track's file was deleted from the library: drop it from the queue.
      * If it was the current track, skip to the next one — or stop cleanly
      * when nothing is left.
      */
     private fun removeFromQueue(path: String) {
+        // A deleted/hidden file also leaves the user queue — it can
+        // never be played again, so it must not linger as a ghost.
+        if (PlayerState.userQueue.any { it.path == path }) {
+            setUserQueue(PlayerState.userQueue.filter { it.path != path })
+        }
+        // If the file being removed is the user-queued track that is
+        // PLAYING right now, skip to whatever comes next.
+        if (PlayerState.currentOverride?.path == path) {
+            PlayerState.currentOverride = null
+            if (!consumeUserHead()) {
+                val q = PlayerState.queue
+                if (q.isEmpty()) {
+                    stopCleanly()
+                } else {
+                    playAt(PlayerState.index.coerceIn(0, q.size - 1))
+                }
+            }
+            MusicWidget.refresh(this)
+            return
+        }
         val q = PlayerState.queue
         val idx = q.indexOfFirst { it.path == path }
         if (idx < 0) return
-        val wasCurrent = idx == PlayerState.index
+        val wasCurrent = idx == PlayerState.index && PlayerState.currentOverride == null
         val newQ = q.filterIndexed { i, _ -> i != idx }
         PlayerState.queue = newQ
         when {
-            newQ.isEmpty() -> {
-                PlayerState.index = -1
-                PlayerState.isPlaying = false
-                PlayerState.positionMs = 0
-                PlayerState.durationMs = 0
-                try { player?.reset() } catch (e: Exception) { }
-                pushState()
-                try { stopForeground(STOP_FOREGROUND_REMOVE) } catch (e: Exception) { }
-            }
+            newQ.isEmpty() -> stopCleanly()
             wasCurrent -> playAt(idx.coerceAtMost(newQ.size - 1))
             idx < PlayerState.index -> PlayerState.index -= 1
         }
         MusicWidget.refresh(this)
+    }
+
+    /** Nothing left to play: reset the player and drop the notification. */
+    private fun stopCleanly() {
+        PlayerState.index = -1
+        PlayerState.currentOverride = null
+        PlayerState.isPlaying = false
+        PlayerState.positionMs = 0
+        PlayerState.durationMs = 0
+        try { player?.reset() } catch (e: Exception) { }
+        pushState()
+        try { stopForeground(STOP_FOREGROUND_REMOVE) } catch (e: Exception) { }
     }
 
     /**
@@ -341,7 +526,14 @@ class PlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
         stopSelf()
     }
 
+    /**
+     * Manual Next: the user queue always wins — its head plays next,
+     * in the user's order, even with shuffle on. Only when the user
+     * queue is empty does the natural list advance (shuffle jump or
+     * index+1, wrapping — unchanged from before).
+     */
     fun next() {
+        if (consumeUserHead()) return
         val q = PlayerState.queue
         if (q.isEmpty()) return
         val n = if (PlayerState.shuffle && q.size > 1) {
@@ -352,11 +544,57 @@ class PlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
         playAt(n)
     }
 
+    /**
+     * Natural advance only (no user queue): used when the user queue
+     * has drained at a track end. [wrap] follows the repeat mode —
+     * ALL wraps, OFF stops at the end of the list.
+     */
+    private fun advanceNatural(wrap: Boolean) {
+        val q = PlayerState.queue
+        if (q.isEmpty()) return
+        if (PlayerState.shuffle && q.size > 1) {
+            // Shuffle has no meaningful "end of list": OFF + shuffle
+            // keeps the long-standing simple rule (a track ending at
+            // the last position ends playback), otherwise jump.
+            if (!wrap && PlayerState.currentOverride == null &&
+                PlayerState.index >= q.size - 1
+            ) {
+                stopAtEnd()
+                return
+            }
+            var r = Random.nextInt(q.size)
+            if (r == PlayerState.index) r = (r + 1) % q.size
+            playAt(r)
+            return
+        }
+        val atLast = PlayerState.currentOverride == null &&
+            PlayerState.index >= q.size - 1
+        when {
+            PlayerState.currentOverride != null -> {
+                // A user detour just ended: resume the list right
+                // after the anchor (wrapping only if repeat wraps).
+                val n = PlayerState.index + 1
+                if (n in q.indices) playAt(n)
+                else if (wrap) playAt(0)
+                else stopAtEnd()
+            }
+            atLast && !wrap -> stopAtEnd()
+            else -> playAt((PlayerState.index + 1) % q.size)
+        }
+    }
+
     fun prev() {
         val q = PlayerState.queue
         if (q.isEmpty()) return
         if ((player?.currentPosition ?: 0) > 3000) {
             seekTo(0)
+            return
+        }
+        // From a user-queued track, Prev returns to the anchor — the
+        // natural track the detour started from. (Simple, predictable
+        // rule: the user queue is a detour, Prev steps out of it.)
+        if (PlayerState.currentOverride != null) {
+            playAt(PlayerState.index.coerceIn(0, q.size - 1))
             return
         }
         playAt((PlayerState.index - 1 + q.size) % q.size)
@@ -392,25 +630,31 @@ class PlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
     }
 
     private fun onTrackEnded() {
-        val q = PlayerState.queue
-        if (q.isEmpty()) return
         when (PlayerState.repeatMode) {
-            RepeatMode.ONE -> playAt(PlayerState.index)
-            // ALL: advance with wrap (next() wraps, or jumps randomly
-            // when shuffle is on) — the queue loops forever.
-            RepeatMode.ALL -> next()
+            // ONE replays the track that just ended — including a
+            // user-queued one. The user queue does NOT advance on
+            // repeat-one: it advances on manual Next (or ALL/OFF).
+            RepeatMode.ONE -> {
+                val cur = PlayerState.current
+                if (cur != null) {
+                    if (PlayerState.currentOverride != null) playUserTrack(cur)
+                    else playAt(PlayerState.index)
+                }
+            }
+            // ALL: the user queue drains first (in user order), then
+            // the natural list continues after the anchor, wrapping.
+            RepeatMode.ALL -> if (!consumeUserHead()) advanceNatural(wrap = true)
+            // OFF: user queue drains first; then the list continues
+            // after the anchor WITHOUT wrapping — at the end of the
+            // list playback stops.
             RepeatMode.OFF -> {
-                // Advance WITHOUT wrapping; at the last queue position
-                // the playback stops. With shuffle on this stays the
-                // simple rule: a track that ends while sitting at the
-                // last queue position ends playback; otherwise next()
-                // jumps randomly as usual.
-                if (PlayerState.index >= q.size - 1) {
-                    stopAtEnd()
-                } else if (PlayerState.shuffle) {
-                    next()
-                } else {
-                    playAt(PlayerState.index + 1)
+                if (consumeUserHead()) return
+                val q = PlayerState.queue
+                when {
+                    q.isEmpty() -> stopAtEnd()
+                    PlayerState.currentOverride != null -> advanceNatural(wrap = false)
+                    PlayerState.index >= q.size - 1 -> stopAtEnd()
+                    else -> advanceNatural(wrap = false)
                 }
             }
         }
@@ -465,7 +709,8 @@ class PlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
                 .putString(android.media.MediaMetadata.METADATA_KEY_ALBUM, t.album)
                 .putLong(android.media.MediaMetadata.METADATA_KEY_DURATION, PlayerState.durationMs)
             Library.embeddedCover(t)?.let { bytes ->
-                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.let {
+                // Sampled decode: HD covers full-size are ~16 MB bitmaps.
+                Library.decodeCoverSampled(bytes, 512)?.let {
                     md.putBitmap(android.media.MediaMetadata.METADATA_KEY_ALBUM_ART, it)
                 }
             }
@@ -507,9 +752,26 @@ class PlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
                     .setShowActionsInCompactView(0, 1, 2)
             )
         Library.embeddedCover(track)?.let { bytes ->
-            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.let { builder.setLargeIcon(it) }
+            Library.decodeCoverSampled(bytes, 512)?.let { builder.setLargeIcon(it) }
         }
         return builder.build()
+    }
+
+    /**
+     * Swiping the app off Recents must NOT kill playback — standard
+     * music-player behavior. The foreground service keeps running;
+     * re-assert its notification so it stays a proper mediaPlayback
+     * FGS while it plays.
+     */
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        super.onTaskRemoved(rootIntent)
+        try {
+            val track = PlayerState.current
+            if (track != null && PlayerState.isPlaying) {
+                startForeground(NOTIF_ID, buildNotification(track))
+            }
+        } catch (e: Exception) {
+        }
     }
 
     override fun onDestroy() {
@@ -543,8 +805,17 @@ class PlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
         const val ACTION_TOGGLE_WIDGET_LYRICS = "com.myu.player.TOGGLE_WIDGET_LYRICS"
         const val ACTION_CYCLE_WIDGET_LYRICS = "com.myu.player.CYCLE_WIDGET_LYRICS"
         const val ACTION_SET_OUTPUT = "com.myu.player.SET_OUTPUT"
+        const val ACTION_PLAY_NEXT = "com.myu.player.PLAY_NEXT"
+        const val ACTION_ADD_TO_QUEUE = "com.myu.player.ADD_TO_QUEUE"
+        const val ACTION_REMOVE_USER_ITEM = "com.myu.player.REMOVE_USER_ITEM"
+        const val ACTION_MOVE_USER_ITEM = "com.myu.player.MOVE_USER_ITEM"
+        const val ACTION_CLEAR_USER_QUEUE = "com.myu.player.CLEAR_USER_QUEUE"
+        const val ACTION_PLAY_USER_ITEM = "com.myu.player.PLAY_USER_ITEM"
+        const val ACTION_JUMP_TO = "com.myu.player.JUMP_TO"
         const val EXTRA_DEVICE_ID = "device_id"
         const val EXTRA_POSITION = "position"
+        const val EXTRA_DELTA = "delta"
+        const val EXTRA_SOURCE = "source"
         const val EXTRA_PATH = "path"
         const val EXTRA_PATHS = "paths"
         const val EXTRA_INDEX = "index"

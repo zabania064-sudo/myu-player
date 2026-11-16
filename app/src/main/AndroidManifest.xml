@@ -17,8 +17,12 @@
          never requests it at runtime — without it, Bluetooth devices
          just show generic labels. -->
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+    <!-- Lets Settings offer a one-tap battery-optimization exemption —
+         the ColorOS lifeline for background playback on OPPO phones. -->
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
 
     <application
+        android:name=".MyuApp"
         android:allowBackup="true"
         android:enableOnBackInvokedCallback="true"
         android:icon="@drawable/ic_music"

@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Scrim pill behind the widget lyric line + version chip: a
+     semi-transparent black rounded background so the line stays
+     readable over any wallpaper showing through the frosted card. -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+    <corners android:radius="12dp" />
+    <solid android:color="#66000000" />
+</shape>

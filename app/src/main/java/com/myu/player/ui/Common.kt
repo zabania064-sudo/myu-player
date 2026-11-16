@@ -62,29 +62,44 @@ object Tokens {
 }
 
 object CoverCache {
-    private val cache = ConcurrentHashMap<String, Bitmap>()
+    // Covers are HD now (up to 2000px). A full-size decode is ~16 MB
+    // of bitmap; the old cache decoded full-size and kept EVERY cover
+    // forever — scrolling the library could pile up hundreds of MB
+    // and get the process OOM-killed (a prime suspect for the app
+    // "randomly closing" in the background). Now: decode sampled to
+    // <=1024px (still sharp for the Now Playing cover/backdrop) and
+    // keep at most MAX_ENTRIES bitmaps in an access-ordered LRU.
+    private const val MAX_PX = 1024
+    private const val MAX_ENTRIES = 24
+
+    private val lock = Any()
+    private val cache = object : LinkedHashMap<String, Bitmap>(16, 0.75f, true) {
+        override fun removeEldestEntry(
+            eldest: MutableMap.MutableEntry<String, Bitmap>
+        ): Boolean = size > MAX_ENTRIES
+    }
     private val missing = ConcurrentHashMap<String, Boolean>()
 
-    fun get(path: String): Bitmap? = cache[path]
+    fun get(path: String): Bitmap? = synchronized(lock) { cache[path] }
     fun isMissing(path: String): Boolean = missing.containsKey(path)
 
     suspend fun load(track: Track): Bitmap? {
-        cache[track.path]?.let { return it }
+        get(track.path)?.let { return it }
         if (missing.containsKey(track.path)) return null
         val bmp = withContext(Dispatchers.IO) {
             val bytes = Library.embeddedCover(track) ?: return@withContext null
-            try {
-                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-            } catch (e: Exception) {
-                null
-            }
+            Library.decodeCoverSampled(bytes, MAX_PX)
         }
-        if (bmp != null) cache[track.path] = bmp else missing[track.path] = true
+        if (bmp != null) {
+            synchronized(lock) { cache[track.path] = bmp }
+        } else {
+            missing[track.path] = true
+        }
         return bmp
     }
 
     fun invalidate(path: String) {
-        cache.remove(path)
+        synchronized(lock) { cache.remove(path) }
         missing.remove(path)
     }
 }

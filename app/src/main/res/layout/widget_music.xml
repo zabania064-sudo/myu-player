@@ -1,4 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- Standard placement (the default for typical 4-wide widgets):
+     cover left, text column right. The column is match_parent tall
+     with weighted spacer TextViews, so the text block centers and the
+     controls pin to the bottom at ANY height — no void. The six
+     controls share the column width evenly (weighted), and the
+     lyrics chevron lives in the bottom-right corner as a badge-style
+     overlay (the row keeps a 30dp end margin so nothing hides under
+     it). -->
 <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/widget_root"
     android:layout_width="match_parent"
@@ -63,7 +71,12 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="3dp"
+                android:background="@drawable/widget_lyric_bg"
                 android:orientation="horizontal"
+                android:paddingStart="8dp"
+                android:paddingTop="3dp"
+                android:paddingEnd="8dp"
+                android:paddingBottom="3dp"
                 android:visibility="gone">
 
                 <TextView
@@ -72,10 +85,14 @@
                     android:layout_height="wrap_content"
                     android:layout_weight="1"
                     android:ellipsize="end"
+                    android:fontFamily="sans-serif-medium"
                     android:maxLines="1"
-                    android:textColor="#D8D8DE"
-                    android:textSize="12sp"
-                    android:textStyle="italic" />
+                    android:shadowColor="#000000"
+                    android:shadowDx="0"
+                    android:shadowDy="1"
+                    android:shadowRadius="4"
+                    android:textColor="#FFFFFF"
+                    android:textSize="14sp" />
 
                 <TextView
                     android:id="@+id/widget_lyric_chip"
@@ -100,67 +117,64 @@
                 android:layout_weight="1" />
 
             <LinearLayout
-                android:layout_width="wrap_content"
+                android:layout_width="match_parent"
                 android:layout_height="wrap_content"
+                android:layout_marginEnd="30dp"
                 android:orientation="horizontal">
 
                 <ImageButton
                     android:id="@+id/widget_shuffle"
-                    android:layout_width="26dp"
+                    android:layout_width="0dp"
                     android:layout_height="34dp"
+                    android:layout_weight="1"
                     android:background="?android:attr/selectableItemBackgroundBorderless"
                     android:contentDescription="Shuffle"
                     android:src="@drawable/ic_shuffle_off" />
 
                 <ImageButton
                     android:id="@+id/widget_prev"
-                    android:layout_width="28dp"
+                    android:layout_width="0dp"
                     android:layout_height="34dp"
+                    android:layout_weight="1"
                     android:background="?android:attr/selectableItemBackgroundBorderless"
                     android:contentDescription="Previous"
                     android:src="@android:drawable/ic_media_previous" />
 
                 <ImageButton
                     android:id="@+id/widget_playpause"
-                    android:layout_width="32dp"
+                    android:layout_width="0dp"
                     android:layout_height="34dp"
+                    android:layout_weight="1"
                     android:background="?android:attr/selectableItemBackgroundBorderless"
                     android:contentDescription="Play or pause"
                     android:src="@android:drawable/ic_media_play" />
 
                 <ImageButton
                     android:id="@+id/widget_next"
-                    android:layout_width="28dp"
+                    android:layout_width="0dp"
                     android:layout_height="34dp"
+                    android:layout_weight="1"
                     android:background="?android:attr/selectableItemBackgroundBorderless"
                     android:contentDescription="Next"
                     android:src="@android:drawable/ic_media_next" />
 
                 <ImageButton
                     android:id="@+id/widget_repeat"
-                    android:layout_width="26dp"
+                    android:layout_width="0dp"
                     android:layout_height="34dp"
+                    android:layout_weight="1"
                     android:background="?android:attr/selectableItemBackgroundBorderless"
                     android:contentDescription="Repeat"
                     android:src="@drawable/ic_repeat_on" />
 
                 <ImageButton
                     android:id="@+id/widget_fav"
-                    android:layout_width="26dp"
+                    android:layout_width="0dp"
                     android:layout_height="34dp"
+                    android:layout_weight="1"
                     android:background="?android:attr/selectableItemBackgroundBorderless"
                     android:contentDescription="Favorite"
                     android:src="@drawable/ic_heart_border" />
-
-                <TextView
-                    android:id="@+id/widget_lyrics_toggle"
-                    android:layout_width="26dp"
-                    android:layout_height="34dp"
-                    android:contentDescription="Toggle lyrics"
-                    android:gravity="center"
-                    android:text="▾"
-                    android:textColor="#FFFFFF"
-                    android:textSize="15sp" />
             </LinearLayout>
         </LinearLayout>
     </LinearLayout>
@@ -175,4 +189,19 @@
         android:text="♪"
         android:textColor="#FFFFFF"
         android:textSize="13sp" />
+
+    <!-- Lyrics expand/collapse chevron: a badge-style overlay in the
+         bottom-right corner (mirroring the ♪ badge at top-left), out
+         of the controls row so the six controls get the full width. -->
+    <TextView
+        android:id="@+id/widget_lyrics_toggle"
+        android:layout_width="24dp"
+        android:layout_height="24dp"
+        android:layout_gravity="bottom|end"
+        android:background="@drawable/widget_badge_bg"
+        android:contentDescription="Toggle lyrics"
+        android:gravity="center"
+        android:text="▾"
+        android:textColor="#FFFFFF"
+        android:textSize="12sp" />
 </FrameLayout>

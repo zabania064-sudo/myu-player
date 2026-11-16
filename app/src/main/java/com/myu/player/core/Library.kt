@@ -220,6 +220,32 @@ object Library {
         }
     }
 
+    /**
+     * Decode cover bytes DOWNSAMPLED so the larger dimension is at
+     * most [maxPx]. Embedded covers are HD now (up to 2000px ≈ 16 MB
+     * as a bitmap); decoding them full-size in lists, the widget, or
+     * the playback service is an OOM risk on a 4 GB phone. Every
+     * decode site goes through here.
+     */
+    fun decodeCoverSampled(bytes: ByteArray, maxPx: Int): android.graphics.Bitmap? {
+        return try {
+            val bounds = android.graphics.BitmapFactory.Options().apply {
+                inJustDecodeBounds = true
+            }
+            android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+            var sample = 1
+            val maxDim = maxOf(bounds.outWidth, bounds.outHeight)
+            while (maxDim / sample > maxPx) sample *= 2
+            android.graphics.BitmapFactory.decodeByteArray(
+                bytes, 0, bytes.size,
+                android.graphics.BitmapFactory.Options().apply { inSampleSize = sample }
+            )
+        } catch (e: Exception) {
+            null
+        }
+    }
+
     fun embeddedLyrics(track: Track): List<Id3.Lyrics> {
         return try {
             Id3.read(File(track.path))?.lyrics ?: emptyList()

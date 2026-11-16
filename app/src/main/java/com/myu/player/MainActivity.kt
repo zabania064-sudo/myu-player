@@ -81,11 +81,14 @@ import com.myu.player.ui.clickableScale
 import com.myu.player.ui.FixerScreen
 import com.myu.player.ui.FoldersTab
 import com.myu.player.ui.LibraryActions
+import com.myu.player.ui.LibraryUiState
 import com.myu.player.ui.NowPlayingActions
 import com.myu.player.ui.NowPlayingScreen
 import com.myu.player.ui.PlaylistsTab
 import com.myu.player.ui.SettingsScreen
 import com.myu.player.ui.TracksTab
+import com.myu.player.ui.UpNextActions
+import com.myu.player.ui.UpNextScreen
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -140,6 +143,7 @@ class MainActivity : ComponentActivity() {
 private sealed class Screen {
     object LibraryScreen : Screen()
     object NowPlaying : Screen()
+    object UpNext : Screen()
     object Settings : Screen()
     data class Fixer(val track: Track) : Screen()
 }
@@ -159,6 +163,11 @@ fun MusicApp() {
     var favorites by remember { mutableStateOf<Set<String>>(store.favorites()) }
     var scanVersion by remember { mutableStateOf(0) }
     var scanned by remember { mutableStateOf(false) }
+    // Library tab + per-tab scroll/selection state, hoisted HERE
+    // (MusicApp is never disposed) so list positions survive the Now
+    // Playing round-trip and tab switches — both used to reset every
+    // list to the top because the state lived in disposed screens.
+    val libraryUi = remember { LibraryUiState() }
 
     fun rescan() {
         scope.launch {
@@ -219,7 +228,9 @@ fun MusicApp() {
         favorites = store.favorites()
         if (dropped.isNotEmpty()) {
             for (path in dropped) {
-                if (PlayerState.queue.any { it.path == path }) {
+                if (PlayerState.queue.any { it.path == path } ||
+                    PlayerState.userQueue.any { it.path == path }
+                ) {
                     sendService(PlaybackService.ACTION_REMOVE_FROM_QUEUE) { intent ->
                         intent.putExtra(PlaybackService.EXTRA_PATH, path)
                     }
@@ -244,15 +255,48 @@ fun MusicApp() {
 
     val libraryActions = remember {
         LibraryActions(
-            playQueue = { list, index ->
+            playQueue = { list, index, source ->
                 sendService(PlaybackService.ACTION_PLAY_QUEUE) { intent ->
                     intent.putExtra(
                         PlaybackService.EXTRA_PATHS,
                         list.map { it.path }.toTypedArray()
                     )
                     intent.putExtra(PlaybackService.EXTRA_INDEX, index)
+                    intent.putExtra(PlaybackService.EXTRA_SOURCE, source)
                 }
                 screen = Screen.NowPlaying
+            },
+            playNext = { tracks ->
+                if (tracks.isNotEmpty()) {
+                    sendService(PlaybackService.ACTION_PLAY_NEXT) { intent ->
+                        intent.putExtra(
+                            PlaybackService.EXTRA_PATHS,
+                            tracks.map { it.path }.toTypedArray()
+                        )
+                    }
+                    android.widget.Toast.makeText(
+                        context,
+                        if (tracks.size == 1) "Plays next: ${tracks.first().title}"
+                        else "${tracks.size} tracks play next",
+                        android.widget.Toast.LENGTH_SHORT
+                    ).show()
+                }
+            },
+            addToQueue = { tracks ->
+                if (tracks.isNotEmpty()) {
+                    sendService(PlaybackService.ACTION_ADD_TO_QUEUE) { intent ->
+                        intent.putExtra(
+                            PlaybackService.EXTRA_PATHS,
+                            tracks.map { it.path }.toTypedArray()
+                        )
+                    }
+                    android.widget.Toast.makeText(
+                        context,
+                        if (tracks.size == 1) "Queued: ${tracks.first().title}"
+                        else "${tracks.size} tracks queued",
+                        android.widget.Toast.LENGTH_SHORT
+                    ).show()
+                }
             },
             openFixer = { track ->
                 fixerFrom = Screen.LibraryScreen
@@ -341,6 +385,35 @@ fun MusicApp() {
         )
     }
 
+    val upNextActions = remember {
+        UpNextActions(
+            jumpTo = { index ->
+                sendService(PlaybackService.ACTION_JUMP_TO) { intent ->
+                    intent.putExtra(PlaybackService.EXTRA_INDEX, index)
+                }
+            },
+            playUserItem = { pos ->
+                sendService(PlaybackService.ACTION_PLAY_USER_ITEM) { intent ->
+                    intent.putExtra(PlaybackService.EXTRA_POSITION, pos)
+                }
+            },
+            removeUserItem = { pos ->
+                sendService(PlaybackService.ACTION_REMOVE_USER_ITEM) { intent ->
+                    intent.putExtra(PlaybackService.EXTRA_POSITION, pos)
+                }
+            },
+            moveUserItem = { pos, delta ->
+                sendService(PlaybackService.ACTION_MOVE_USER_ITEM) { intent ->
+                    intent.putExtra(PlaybackService.EXTRA_POSITION, pos)
+                    intent.putExtra(PlaybackService.EXTRA_DELTA, delta)
+                }
+            },
+            clearUserQueue = {
+                sendService(PlaybackService.ACTION_CLEAR_USER_QUEUE)
+            }
+        )
+    }
+
     Box(
         Modifier
             .fillMaxSize()
@@ -379,10 +452,15 @@ fun MusicApp() {
                 onOpenSettings = {
                     settingsFrom = Screen.NowPlaying
                     screen = Screen.Settings
-                }
+                },
+                onOpenQueue = { screen = Screen.UpNext }
+            )
+            Screen.UpNext -> UpNextScreen(
+                actions = upNextActions,
+                onBack = { screen = Screen.NowPlaying }
             )
             Screen.LibraryScreen -> {
-                var tab by remember { mutableStateOf(0) }
+                var tab by libraryUi::tab
                 Column(Modifier.fillMaxSize()) {
                     Row(
                         Modifier
@@ -476,11 +554,11 @@ fun MusicApp() {
                                     store.setFavorites(next)
                                 }
                                 when (t) {
-                                    0 -> TracksTab(libraryActions, favorites, onFav)
-                                    1 -> AlbumsTab(libraryActions, favorites, onFav)
-                                    2 -> PlaylistsTab(libraryActions, favorites, onFav)
-                                    3 -> ArtistsTab(libraryActions, favorites, onFav)
-                                    else -> FoldersTab(libraryActions, favorites, onFav)
+                                    0 -> TracksTab(libraryActions, favorites, onFav, libraryUi.tracks)
+                                    1 -> AlbumsTab(libraryActions, favorites, onFav, libraryUi.albums)
+                                    2 -> PlaylistsTab(libraryActions, favorites, onFav, libraryUi.playlists)
+                                    3 -> ArtistsTab(libraryActions, favorites, onFav, libraryUi.artists)
+                                    else -> FoldersTab(libraryActions, favorites, onFav, libraryUi.folders)
                                 }
                             }
                         }

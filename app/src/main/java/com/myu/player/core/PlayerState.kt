@@ -25,7 +25,30 @@ object PlayerState {
     var repeatMode: RepeatMode by mutableStateOf(RepeatMode.ALL)
     var sleepMinutesLeft: Int by mutableStateOf(0) // 0 = timer off
 
-    val current: Track? get() = queue.getOrNull(index)
+    /**
+     * The track actually playing when it came from the user queue: a
+     * user-queued track plays WITHOUT moving [index] — the natural
+     * list keeps its place (the "anchor") so that when the user queue
+     * drains, playback resumes the list right after the anchor. Null
+     * while a natural-list track is playing.
+     */
+    var currentOverride: Track? by mutableStateOf(null)
+
+    val current: Track? get() = currentOverride ?: queue.getOrNull(index)
+
+    /**
+     * The user-managed UP NEXT queue ("Play next" / "Add to queue"),
+     * in the order the tracks will play. It takes priority over the
+     * natural list order AND over shuffle; repeat-one still replays
+     * the current track on auto-advance (the queue advances on manual
+     * Next or when repeat is ALL/OFF). Persisted by the service
+     * (ordered paths) so it survives process death.
+     */
+    var userQueue: List<Track> by mutableStateOf(emptyList())
+
+    /** Human label of the list the natural queue came from ("Tracks",
+     *  an album or playlist name…) — the Up Next view's divider. */
+    var queueSource: String by mutableStateOf("")
 
     /** Bumped whenever the track changes so cover/lyrics views reload. */
     var trackVersion: Int by mutableStateOf(0)

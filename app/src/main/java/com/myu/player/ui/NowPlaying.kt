@@ -26,13 +26,18 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Album
+import androidx.compose.material.icons.filled.ArrowDownward
+import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
@@ -41,6 +46,7 @@ import androidx.compose.material.icons.filled.Lens
 import androidx.compose.material.icons.filled.Lyrics
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.QueueMusic
 import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.RepeatOne
 import androidx.compose.material.icons.filled.Settings
@@ -105,7 +111,12 @@ class NowPlayingActions(
 )
 
 @Composable
-fun NowPlayingScreen(actions: NowPlayingActions, onBack: () -> Unit, onOpenSettings: () -> Unit) {
+fun NowPlayingScreen(
+    actions: NowPlayingActions,
+    onBack: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onOpenQueue: () -> Unit
+) {
     // Item 9: the system back gesture steps back inside the app first.
     BackHandler { onBack() }
     var showOutputs by remember { mutableStateOf(false) }
@@ -211,6 +222,12 @@ fun NowPlayingScreen(actions: NowPlayingActions, onBack: () -> Unit, onOpenSetti
             ) {
                 BackButton(onClick = onBack)
                 Spacer(Modifier.weight(1f))
+                CircleIconButton(
+                    icon = Icons.Filled.QueueMusic,
+                    contentDescription = "Up next",
+                    onClick = onOpenQueue
+                )
+                Spacer(Modifier.width(10.dp))
                 CircleIconButton(
                     icon = Icons.Filled.Speaker,
                     contentDescription = "Audio output",
@@ -705,5 +722,210 @@ fun lyricsLabel(l: Id3.Lyrics): String {
         d.isNotBlank() -> d
         l.lang.isNotBlank() -> l.lang.uppercase()
         else -> "Lyrics"
+    }
+}
+
+/** Actions the Up Next view asks the activity to perform on the service. */
+class UpNextActions(
+    /** Play the natural-list track at this queue index now. */
+    val jumpTo: (Int) -> Unit,
+    /** Play the user-queued item at this position now. */
+    val playUserItem: (Int) -> Unit,
+    /** Remove the user-queued item at this position. */
+    val removeUserItem: (Int) -> Unit,
+    /** Move the user-queued item at this position by delta (-1/+1). */
+    val moveUserItem: (Int, Int) -> Unit,
+    /** Drop the whole user queue. */
+    val clearUserQueue: () -> Unit
+)
+
+/**
+ * UP NEXT: what's playing, then the user-managed queue (from "Play
+ * next" / "Add to queue" in the track menus), then the natural
+ * continuation of the list playback came from. User items can be
+ * reordered with the ↑/↓ buttons, removed with ✕, cleared wholesale,
+ * or tapped to play immediately.
+ */
+@Composable
+fun UpNextScreen(actions: UpNextActions, onBack: () -> Unit) {
+    BackHandler { onBack() }
+    val current = PlayerState.current
+    val userQueue = PlayerState.userQueue
+    val queue = PlayerState.queue
+    val anchor = PlayerState.index
+    val continuation = if (queue.isNotEmpty() && anchor >= 0) {
+        (anchor + 1).coerceAtMost(queue.size)..minOf(anchor + 5, queue.size - 1)
+    } else {
+        IntRange.EMPTY
+    }
+    Column(
+        Modifier
+            .fillMaxSize()
+            .background(Tokens.Bg)
+    ) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .padding(top = 12.dp, bottom = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            BackButton(onClick = onBack)
+            Spacer(Modifier.width(12.dp))
+            Text(
+                "Up next", color = Tokens.TextPrimary, fontSize = 22.sp,
+                fontWeight = FontWeight.Bold
+            )
+        }
+        if (current == null && userQueue.isEmpty()) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Text(
+                    "Nothing queued.\nUse ⋮ → Play next / Add to queue on any track.",
+                    color = Tokens.TextMuted, fontSize = 14.sp,
+                    textAlign = TextAlign.Center
+                )
+            }
+            return
+        }
+        LazyColumn(
+            Modifier.fillMaxSize(),
+            contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 16.dp)
+        ) {
+            if (current != null) {
+                item(key = "now") {
+                    SectionLabel("Now playing")
+                    QueueRow(
+                        track = current,
+                        highlighted = true,
+                        onClick = null,
+                        trailing = {}
+                    )
+                }
+            }
+            if (userQueue.isNotEmpty()) {
+                item(key = "userhead") {
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(start = 20.dp, end = 8.dp, top = 14.dp, bottom = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            "UP NEXT · ${userQueue.size}",
+                            color = Tokens.TextMuted, fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Spacer(Modifier.weight(1f))
+                        TextButton(onClick = { actions.clearUserQueue() }) {
+                            Text("Clear", color = Tokens.TextSecondary, fontSize = 13.sp)
+                        }
+                    }
+                }
+                itemsIndexed(userQueue, key = { pos, t -> "u$pos-" + t.path }) { pos, track ->
+                    QueueRow(
+                        track = track,
+                        highlighted = false,
+                        onClick = { actions.playUserItem(pos) },
+                        trailing = {
+                            IconButton(
+                                onClick = { actions.moveUserItem(pos, -1) },
+                                enabled = pos > 0,
+                                modifier = Modifier.size(34.dp)
+                            ) {
+                                Icon(
+                                    Icons.Filled.ArrowUpward, contentDescription = "Move up",
+                                    tint = if (pos > 0) Tokens.TextSecondary else Tokens.SurfaceHighest,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            IconButton(
+                                onClick = { actions.moveUserItem(pos, 1) },
+                                enabled = pos < userQueue.size - 1,
+                                modifier = Modifier.size(34.dp)
+                            ) {
+                                Icon(
+                                    Icons.Filled.ArrowDownward, contentDescription = "Move down",
+                                    tint = if (pos < userQueue.size - 1) {
+                                        Tokens.TextSecondary
+                                    } else {
+                                        Tokens.SurfaceHighest
+                                    },
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            IconButton(
+                                onClick = { actions.removeUserItem(pos) },
+                                modifier = Modifier.size(34.dp)
+                            ) {
+                                Icon(
+                                    Icons.Filled.Close, contentDescription = "Remove",
+                                    tint = Tokens.TextMuted, modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    )
+                }
+            }
+            if (!continuation.isEmpty()) {
+                item(key = "nathead") {
+                    SectionLabel(
+                        "From " + PlayerState.queueSource.ifBlank { "the list" }
+                    )
+                }
+                itemsIndexed(
+                    continuation.toList(),
+                    key = { _, idx -> "n" + queue[idx].path + idx }
+                ) { _, idx ->
+                    QueueRow(
+                        track = queue[idx],
+                        highlighted = false,
+                        onClick = { actions.jumpTo(idx) },
+                        trailing = {}
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SectionLabel(text: String) {
+    Text(
+        text.uppercase(),
+        color = Tokens.TextMuted, fontSize = 11.sp, fontWeight = FontWeight.Bold,
+        modifier = Modifier.padding(start = 20.dp, top = 14.dp, bottom = 2.dp)
+    )
+}
+
+@Composable
+private fun QueueRow(
+    track: Track,
+    highlighted: Boolean,
+    onClick: (() -> Unit)?,
+    trailing: @Composable () -> Unit
+) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 3.dp)
+            .clip(androidx.compose.foundation.shape.RoundedCornerShape(14.dp))
+            .background(if (highlighted) Tokens.SurfaceHigh else Tokens.Bg)
+            .then(if (onClick != null) Modifier.clickable { onClick() } else Modifier)
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        CoverImage(track, 46.dp)
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                track.title,
+                color = Tokens.TextPrimary, fontSize = 15.sp,
+                fontWeight = if (highlighted) FontWeight.Bold else FontWeight.Medium,
+                maxLines = 1
+            )
+            Text(track.artist, color = Tokens.TextMuted, fontSize = 13.sp, maxLines = 1)
+        }
+        Text(formatTime(track.durationMs), color = Tokens.TextMuted, fontSize = 12.sp)
+        trailing()
     }
 }

@@ -21,7 +21,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.lazy.items
@@ -40,6 +42,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.QueueMusic
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Shuffle
+import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.Sort
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
@@ -74,8 +77,14 @@ import kotlinx.coroutines.withContext
 
 /** Actions the library screens can ask the activity to perform. */
 class LibraryActions(
-    val playQueue: (List<Track>, Int) -> Unit,
+    /** Start a natural playback list; the third arg labels its source
+     *  ("Tracks", an album/playlist name…) for the Up Next view. */
+    val playQueue: (List<Track>, Int, String) -> Unit,
     val openFixer: (Track) -> Unit,
+    /** "Play next": the tracks jump the UP NEXT user queue's front. */
+    val playNext: (List<Track>) -> Unit = {},
+    /** "Add to queue": the tracks append to the UP NEXT user queue. */
+    val addToQueue: (List<Track>) -> Unit = {},
     val store: PlaylistStore,
     val favoritesChanged: () -> Unit,
     /** Track hidden via "Remove from library" (file kept on disk). */
@@ -114,6 +123,46 @@ class SelectionState {
         active = false
         selected = emptySet()
     }
+}
+
+// ---- Library UI state holders -------------------------------------------
+// These live in MainActivity's composition (remembered in MusicApp,
+// which is never disposed), NOT inside the tab composables. Before
+// v0.3.7 the tab state was plain `remember` inside screens that the
+// Now Playing switch — and the tab switch — DISPOSED, so every list
+// scroll position reset to the top on return. Hoisting the
+// LazyListState/LazyGridState (plus open-detail and selection) into
+// these holders makes scroll survive both round-trips.
+
+class TracksTabState {
+    val listState = LazyListState()
+    val selection = SelectionState()
+    var query by mutableStateOf("")
+    var favOnly by mutableStateOf(false)
+}
+
+class GroupTabState {
+    var open by mutableStateOf<String?>(null)
+    val gridState = LazyGridState()
+    val detailState = LazyListState()
+    val selection = SelectionState()
+}
+
+class PlaylistsTabState {
+    var openName by mutableStateOf<String?>(null)
+    val listState = LazyListState()
+    val detailState = LazyListState()
+    val selection = SelectionState()
+}
+
+/** One holder per Library tab, plus the selected tab itself. */
+class LibraryUiState {
+    var tab by mutableStateOf(0)
+    val tracks = TracksTabState()
+    val albums = GroupTabState()
+    val artists = GroupTabState()
+    val folders = GroupTabState()
+    val playlists = PlaylistsTabState()
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -213,6 +262,14 @@ fun TrackRow(
                 Icon(Icons.Filled.MoreVert, contentDescription = "More", tint = Tokens.TextMuted)
             }
             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                DropdownMenuItem(
+                    text = { Text("Play next") },
+                    onClick = { menu = false; actions.playNext(listOf(track)) }
+                )
+                DropdownMenuItem(
+                    text = { Text("Add to queue") },
+                    onClick = { menu = false; actions.addToQueue(listOf(track)) }
+                )
                 DropdownMenuItem(
                     text = { Text("Fix tags / lyrics / cover") },
                     onClick = { menu = false; actions.openFixer(track) }
@@ -376,12 +433,16 @@ private fun BatchBar(
     selection: SelectionState,
     favorites: Set<String>,
     onFavorites: (Set<String>) -> Unit,
-    actions: LibraryActions
+    actions: LibraryActions,
+    shown: List<Track>
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val scope = rememberCoroutineScope()
-    val selectedTracks = remember(selection.selected) {
-        Library.tracks.filter { it.path in selection.selected }
+    // The selection acts in the order the tracks are SHOWN on screen
+    // (sort order / group order), not raw library order — that is
+    // what "Play next" inserting a block must respect.
+    val selectedTracks = remember(selection.selected, shown) {
+        shown.filter { it.path in selection.selected }
     }
     val count = selection.selected.size
     var deleteChoice by remember { mutableStateOf(false) }
@@ -435,6 +496,14 @@ private fun BatchBar(
             .padding(horizontal = 8.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
+        BatchAction(Modifier.weight(1f), Icons.Filled.SkipNext, "Next", count > 0) {
+            actions.playNext(selectedTracks)
+            selection.exit()
+        }
+        BatchAction(Modifier.weight(1f), Icons.Filled.Add, "Queue", count > 0) {
+            actions.addToQueue(selectedTracks)
+            selection.exit()
+        }
         BatchAction(Modifier.weight(1f), Icons.Filled.Delete, "Delete", count > 0) {
             deleteChoice = true
         }
@@ -654,19 +723,26 @@ private fun BatchBar(
 }
 
 @Composable
-fun TracksTab(actions: LibraryActions, favorites: Set<String>, onFavorites: (Set<String>) -> Unit) {
+fun TracksTab(
+    actions: LibraryActions,
+    favorites: Set<String>,
+    onFavorites: (Set<String>) -> Unit,
+    state: TracksTabState
+) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val uiPrefs = remember {
         context.getSharedPreferences("ui", android.content.Context.MODE_PRIVATE)
     }
-    var query by remember { mutableStateOf("") }
-    var favOnly by remember { mutableStateOf(false) }
+    // Query / favorites-only / selection / scroll live in the hoisted
+    // state holder so they survive Now Playing and tab switches.
+    var query by state::query
+    var favOnly by state::favOnly
     // Sort choice: "title" (default) / "artist" / "recent" — persisted so
     // it survives restarts and rescans.
     var sort by remember { mutableStateOf(uiPrefs.getString("track_sort", "title") ?: "title") }
     var sortMenu by remember { mutableStateOf(false) }
     // Multi-select: long-press a row to enter, taps toggle, back exits.
-    val selection = remember { SelectionState() }
+    val selection = state.selection
     BackHandler(enabled = selection.active) { selection.exit() }
     val all = Library.tracks
     val filtered = all.filter {
@@ -762,7 +838,7 @@ fun TracksTab(actions: LibraryActions, favorites: Set<String>, onFavorites: (Set
                 .padding(horizontal = 16.dp)
                 .clip(RoundedCornerShape(28.dp))
                 .background(Tokens.TextPrimary)
-                .clickable { if (shown.isNotEmpty()) actions.playQueue(shown.shuffled(), 0) }
+                .clickable { if (shown.isNotEmpty()) actions.playQueue(shown.shuffled(), 0, "Tracks") }
                 .padding(horizontal = 18.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -784,6 +860,7 @@ fun TracksTab(actions: LibraryActions, favorites: Set<String>, onFavorites: (Set
         } else {
             LazyColumn(
                 Modifier.weight(1f),
+                state = state.listState,
                 contentPadding = PaddingValues(bottom = 12.dp)
             ) {
                 items(shown, key = { it.path }) { track ->
@@ -796,7 +873,7 @@ fun TracksTab(actions: LibraryActions, favorites: Set<String>, onFavorites: (Set
                             if (selection.active) {
                                 selection.toggle(track.path)
                             } else {
-                                actions.playQueue(shown, shown.indexOf(track))
+                                actions.playQueue(shown, shown.indexOf(track), "Tracks")
                             }
                         },
                         onToggleFavorite = {
@@ -813,7 +890,7 @@ fun TracksTab(actions: LibraryActions, favorites: Set<String>, onFavorites: (Set
             }
         }
         if (selection.active) {
-            BatchBar(selection, favorites, onFavorites, actions)
+            BatchBar(selection, favorites, onFavorites, actions, shown)
         }
     }
 }
@@ -831,10 +908,11 @@ private fun GroupTab(
     emptyText: String,
     actions: LibraryActions,
     favorites: Set<String>,
-    onFavorites: (Set<String>) -> Unit
+    onFavorites: (Set<String>) -> Unit,
+    state: GroupTabState
 ) {
-    var open by remember { mutableStateOf<String?>(null) }
-    val selection = remember { SelectionState() }
+    var open by state::open
+    val selection = state.selection
     val current = open
     if (current != null) {
         val list = groups[current] ?: emptyList()
@@ -859,7 +937,11 @@ private fun GroupTab(
                 }
             }
             Spacer(Modifier.height(6.dp))
-            LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = 12.dp)) {
+            LazyColumn(
+                Modifier.weight(1f),
+                state = state.detailState,
+                contentPadding = PaddingValues(bottom = 12.dp)
+            ) {
                 items(list, key = { it.path }) { track ->
                     TrackRow(
                         modifier = Modifier.animateItem(),
@@ -870,7 +952,7 @@ private fun GroupTab(
                             if (selection.active) {
                                 selection.toggle(track.path)
                             } else {
-                                actions.playQueue(list, list.indexOf(track))
+                                actions.playQueue(list, list.indexOf(track), current)
                             }
                         },
                         onToggleFavorite = {
@@ -886,7 +968,7 @@ private fun GroupTab(
                 }
             }
             if (selection.active) {
-                BatchBar(selection, favorites, onFavorites, actions)
+                BatchBar(selection, favorites, onFavorites, actions, list)
             }
         }
         return
@@ -897,6 +979,7 @@ private fun GroupTab(
     }
     LazyVerticalGrid(
         columns = GridCells.Fixed(2),
+        state = state.gridState,
         contentPadding = PaddingValues(16.dp),
         horizontalArrangement = Arrangement.spacedBy(14.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -921,27 +1004,38 @@ private fun GroupTab(
 }
 
 @Composable
-fun AlbumsTab(actions: LibraryActions, favorites: Set<String>, onFavorites: (Set<String>) -> Unit) =
-    GroupTab(Library.tracks.groupBy { it.album }, "No albums yet.", actions, favorites, onFavorites)
+fun AlbumsTab(
+    actions: LibraryActions, favorites: Set<String>,
+    onFavorites: (Set<String>) -> Unit, state: GroupTabState
+) = GroupTab(Library.tracks.groupBy { it.album }, "No albums yet.", actions, favorites, onFavorites, state)
 
 @Composable
-fun ArtistsTab(actions: LibraryActions, favorites: Set<String>, onFavorites: (Set<String>) -> Unit) =
-    GroupTab(Library.tracks.groupBy { it.artist }, "No artists yet.", actions, favorites, onFavorites)
+fun ArtistsTab(
+    actions: LibraryActions, favorites: Set<String>,
+    onFavorites: (Set<String>) -> Unit, state: GroupTabState
+) = GroupTab(Library.tracks.groupBy { it.artist }, "No artists yet.", actions, favorites, onFavorites, state)
 
 @Composable
-fun FoldersTab(actions: LibraryActions, favorites: Set<String>, onFavorites: (Set<String>) -> Unit) =
-    GroupTab(
-        Library.tracks.groupBy { it.folder.ifBlank { it.folderPath } },
-        "No folders yet.", actions, favorites, onFavorites
-    )
+fun FoldersTab(
+    actions: LibraryActions, favorites: Set<String>,
+    onFavorites: (Set<String>) -> Unit, state: GroupTabState
+) = GroupTab(
+    Library.tracks.groupBy { it.folder.ifBlank { it.folderPath } },
+    "No folders yet.", actions, favorites, onFavorites, state
+)
 
 @Composable
-fun PlaylistsTab(actions: LibraryActions, favorites: Set<String>, onFavorites: (Set<String>) -> Unit) {
+fun PlaylistsTab(
+    actions: LibraryActions,
+    favorites: Set<String>,
+    onFavorites: (Set<String>) -> Unit,
+    state: PlaylistsTabState
+) {
     var lists by remember { mutableStateOf(actions.store.playlists()) }
     var creating by remember { mutableStateOf(false) }
     var newName by remember { mutableStateOf("") }
-    var openName by remember { mutableStateOf<String?>(null) }
-    val selection = remember { SelectionState() }
+    var openName by state::openName
+    val selection = state.selection
     val byPath = remember(Library.tracks) { Library.tracks.associateBy { it.path } }
 
     val openList = lists.find { it.name == openName }
@@ -963,7 +1057,11 @@ fun PlaylistsTab(actions: LibraryActions, favorites: Set<String>, onFavorites: (
             if (tracks.isEmpty()) {
                 EmptyState("Empty — add tracks from any list's ⋮ menu.")
             } else {
-                LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = 12.dp)) {
+                LazyColumn(
+                    Modifier.weight(1f),
+                    state = state.detailState,
+                    contentPadding = PaddingValues(bottom = 12.dp)
+                ) {
                     items(tracks, key = { it.path }) { track ->
                         TrackRow(
                             modifier = Modifier.animateItem(),
@@ -974,7 +1072,7 @@ fun PlaylistsTab(actions: LibraryActions, favorites: Set<String>, onFavorites: (
                                 if (selection.active) {
                                     selection.toggle(track.path)
                                 } else {
-                                    actions.playQueue(tracks, tracks.indexOf(track))
+                                    actions.playQueue(tracks, tracks.indexOf(track), openList.name)
                                 }
                             },
                             onToggleFavorite = {
@@ -991,7 +1089,7 @@ fun PlaylistsTab(actions: LibraryActions, favorites: Set<String>, onFavorites: (
                 }
             }
             if (selection.active) {
-                BatchBar(selection, favorites, onFavorites, actions)
+                BatchBar(selection, favorites, onFavorites, actions, tracks)
             }
         }
         return
@@ -1015,7 +1113,11 @@ fun PlaylistsTab(actions: LibraryActions, favorites: Set<String>, onFavorites: (
         if (lists.isEmpty()) {
             EmptyState("The playlists you create will be here.\nYours only — no recommendations.")
         } else {
-            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 12.dp)) {
+            LazyColumn(
+                Modifier.fillMaxSize(),
+                state = state.listState,
+                contentPadding = PaddingValues(bottom = 12.dp)
+            ) {
                 items(lists, key = { it.name }) { pl ->
                     Row(
                         Modifier

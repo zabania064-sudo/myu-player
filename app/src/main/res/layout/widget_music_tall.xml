@@ -1,8 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Tall placement (height >= ~170dp, e.g. a 4x3 grid slot): the
-     cover/text block rides in a weighted area that absorbs all the
-     extra height and stays vertically centered in it, and the controls
-     become a full-width bar along the bottom. No top-huddle, no void. -->
+<!-- Tall placement (height >= ~168dp, e.g. a 4x3 grid slot on a
+     tall grid): the cover/text block rides in a weighted area that
+     absorbs all the extra height and stays vertically centered in
+     it, and the controls become a full-width bar along the bottom.
+     No top-huddle, no void. The lyrics chevron is a badge-style
+     overlay in the bottom-right corner; the bar keeps a 30dp end
+     margin so its last button never hides under it. -->
 <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/widget_root"
     android:layout_width="match_parent"
@@ -64,7 +67,12 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="3dp"
+                    android:background="@drawable/widget_lyric_bg"
                     android:orientation="horizontal"
+                    android:paddingStart="8dp"
+                    android:paddingTop="3dp"
+                    android:paddingEnd="8dp"
+                    android:paddingBottom="3dp"
                     android:visibility="gone">
 
                     <TextView
@@ -73,10 +81,14 @@
                         android:layout_height="wrap_content"
                         android:layout_weight="1"
                         android:ellipsize="end"
+                        android:fontFamily="sans-serif-medium"
                         android:maxLines="1"
-                        android:textColor="#D8D8DE"
-                        android:textSize="12sp"
-                        android:textStyle="italic" />
+                        android:shadowColor="#000000"
+                        android:shadowDx="0"
+                        android:shadowDy="1"
+                        android:shadowRadius="4"
+                        android:textColor="#FFFFFF"
+                        android:textSize="14sp" />
 
                     <TextView
                         android:id="@+id/widget_lyric_chip"
@@ -101,6 +113,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="10dp"
+            android:layout_marginEnd="30dp"
             android:orientation="horizontal">
 
             <ImageButton
@@ -156,17 +169,6 @@
                 android:background="?android:attr/selectableItemBackgroundBorderless"
                 android:contentDescription="Favorite"
                 android:src="@drawable/ic_heart_border" />
-
-            <TextView
-                android:id="@+id/widget_lyrics_toggle"
-                android:layout_width="0dp"
-                android:layout_height="42dp"
-                android:layout_weight="1"
-                android:contentDescription="Toggle lyrics"
-                android:gravity="center"
-                android:text="▾"
-                android:textColor="#FFFFFF"
-                android:textSize="16sp" />
         </LinearLayout>
     </LinearLayout>
 
@@ -180,4 +182,18 @@
         android:text="♪"
         android:textColor="#FFFFFF"
         android:textSize="13sp" />
+
+    <!-- Lyrics expand/collapse chevron: badge-style overlay in the
+         bottom-right corner, out of the bottom bar. -->
+    <TextView
+        android:id="@+id/widget_lyrics_toggle"
+        android:layout_width="24dp"
+        android:layout_height="24dp"
+        android:layout_gravity="bottom|end"
+        android:background="@drawable/widget_badge_bg"
+        android:contentDescription="Toggle lyrics"
+        android:gravity="center"
+        android:text="▾"
+        android:textColor="#FFFFFF"
+        android:textSize="12sp" />
 </FrameLayout>
