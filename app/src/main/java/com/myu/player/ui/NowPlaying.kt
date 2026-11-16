@@ -1,6 +1,9 @@
 package com.myu.player.ui
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -10,6 +13,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,6 +22,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -26,9 +31,12 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Album
+import androidx.compose.material.icons.filled.Bluetooth
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.material.icons.filled.Lens
 import androidx.compose.material.icons.filled.Lyrics
 import androidx.compose.material.icons.filled.Pause
@@ -39,11 +47,14 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
+import androidx.compose.material.icons.filled.Speaker
 import androidx.compose.material.icons.filled.Timer
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.TabRowDefaults
@@ -55,6 +66,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameMillis
 import androidx.compose.ui.Alignment
@@ -62,16 +74,23 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.myu.player.core.AudioOutputs
 import com.myu.player.core.Id3
 import com.myu.player.core.Library
 import com.myu.player.core.PlayerState
 import com.myu.player.core.RepeatMode
 import com.myu.player.core.Track
+import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 class NowPlayingActions(
@@ -81,15 +100,87 @@ class NowPlayingActions(
     val seek: (Long) -> Unit,
     val openFixer: (Track) -> Unit,
     val toggleFavorite: (Track) -> Unit,
-    val isFavorite: (Track) -> Boolean
+    val isFavorite: (Track) -> Boolean,
+    val setOutput: (Int) -> Unit
 )
 
 @Composable
 fun NowPlayingScreen(actions: NowPlayingActions, onBack: () -> Unit, onOpenSettings: () -> Unit) {
     // Item 9: the system back gesture steps back inside the app first.
     BackHandler { onBack() }
+    var showOutputs by remember { mutableStateOf(false) }
     val track = PlayerState.current
-    Box(Modifier.fillMaxSize().background(Tokens.Bg)) {
+
+    // Swipe-down to minimize (Spotify / YT Music behavior): a vertical
+    // drag on the non-scrollable regions — header, cover, title, the
+    // empty middle, the control rows — pulls the whole screen down
+    // with the finger. Past ~27% of the screen height, or on a fast
+    // downward fling, releasing dismisses to the Library (the existing
+    // slide-down exit transition takes over from the dragged offset);
+    // below the threshold it springs back. The seek slider and the
+    // scrollable lyrics panel deliberately carry NO drag handler, so
+    // scrubbing and lyric scrolling never fight the gesture. The back
+    // button / predictive back path is untouched.
+    val dismissScope = rememberCoroutineScope()
+    val dismissOffset = remember { Animatable(0f) }
+    val density = LocalDensity.current
+    val screenHeightPx = with(density) {
+        LocalConfiguration.current.screenHeightDp.dp.toPx()
+    }
+    val dismissThresholdPx = screenHeightPx * 0.27f
+    fun springBack() {
+        dismissScope.launch {
+            dismissOffset.animateTo(
+                0f,
+                spring(
+                    dampingRatio = Spring.DampingRatioMediumBouncy,
+                    stiffness = Spring.StiffnessMedium
+                )
+            )
+        }
+    }
+    val dismissDrag = Modifier.pointerInput(Unit) {
+        val samples = mutableListOf<Pair<Long, Float>>()
+        detectVerticalDragGestures(
+            onDragStart = { samples.clear() },
+            onDragEnd = {
+                // Downward velocity over the last ~120ms of the drag.
+                val now = samples.lastOrNull()?.first ?: 0L
+                val window = samples.filter { now - it.first <= 120 }
+                val velocity = if (window.size >= 2) {
+                    val dt = (window.last().first - window.first().first).coerceAtLeast(1)
+                    (window.last().second - window.first().second) / dt * 1000f
+                } else {
+                    0f
+                }
+                if (dismissOffset.value > dismissThresholdPx ||
+                    (velocity > 1400f && dismissOffset.value > 60f)
+                ) {
+                    onBack()
+                } else {
+                    springBack()
+                }
+                samples.clear()
+            },
+            onDragCancel = {
+                springBack()
+                samples.clear()
+            },
+            onVerticalDrag = { change, dragAmount ->
+                val target = (dismissOffset.value + dragAmount).coerceAtLeast(0f)
+                dismissScope.launch { dismissOffset.snapTo(target) }
+                samples += change.uptimeMillis to target
+                if (samples.size > 24) samples.removeAt(0)
+            }
+        )
+    }
+
+    Box(
+        Modifier
+            .fillMaxSize()
+            .offset { IntOffset(0, dismissOffset.value.roundToInt()) }
+            .background(Tokens.Bg)
+    ) {
         if (track != null) {
             // ambient backdrop: the cover, blurred and darkened
             CoverImage(
@@ -114,11 +205,18 @@ fun NowPlayingScreen(actions: NowPlayingActions, onBack: () -> Unit, onOpenSetti
                 Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp)
-                    .padding(top = 12.dp),
+                    .padding(top = 12.dp)
+                    .then(dismissDrag),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 BackButton(onClick = onBack)
                 Spacer(Modifier.weight(1f))
+                CircleIconButton(
+                    icon = Icons.Filled.Speaker,
+                    contentDescription = "Audio output",
+                    onClick = { showOutputs = true }
+                )
+                Spacer(Modifier.width(10.dp))
                 CircleIconButton(
                     icon = Icons.Filled.Settings,
                     contentDescription = "Settings",
@@ -175,7 +273,9 @@ fun NowPlayingScreen(actions: NowPlayingActions, onBack: () -> Unit, onOpenSetti
                 if (boxMode) {
                     CoverImage(
                         track, coverSize, crossfade = true,
-                        modifier = Modifier.clip(androidx.compose.foundation.shape.RoundedCornerShape(24.dp))
+                        modifier = Modifier
+                            .clip(androidx.compose.foundation.shape.RoundedCornerShape(24.dp))
+                            .then(dismissDrag)
                     )
                 } else {
                     Box(
@@ -183,7 +283,8 @@ fun NowPlayingScreen(actions: NowPlayingActions, onBack: () -> Unit, onOpenSetti
                             .size(coverSize)
                             .clip(CircleShape)
                             .background(Tokens.Surface)
-                            .border(2.dp, Color.White.copy(alpha = 0.25f), CircleShape),
+                            .border(2.dp, Color.White.copy(alpha = 0.25f), CircleShape)
+                            .then(dismissDrag),
                         contentAlignment = Alignment.Center
                     ) {
                         CoverImage(
@@ -216,7 +317,8 @@ fun NowPlayingScreen(actions: NowPlayingActions, onBack: () -> Unit, onOpenSetti
                             context.getSharedPreferences("ui", android.content.Context.MODE_PRIVATE)
                                 .edit().putBoolean("box_mode", boxMode).apply()
                         }
-                        .padding(horizontal = 14.dp),
+                        .padding(horizontal = 14.dp)
+                        .then(dismissDrag),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Icon(
@@ -235,12 +337,12 @@ fun NowPlayingScreen(actions: NowPlayingActions, onBack: () -> Unit, onOpenSetti
                 Text(
                     track.title, color = Tokens.TextPrimary, fontSize = 22.sp,
                     fontWeight = FontWeight.Bold, maxLines = if (showLyrics) 1 else 2,
-                    textAlign = TextAlign.Center
+                    textAlign = TextAlign.Center, modifier = dismissDrag
                 )
                 Spacer(Modifier.height(4.dp))
                 Text(
                     track.artist, color = Tokens.TextSecondary, fontSize = 15.sp,
-                    maxLines = 1, textAlign = TextAlign.Center
+                    maxLines = 1, textAlign = TextAlign.Center, modifier = dismissDrag
                 )
                 // Item 2: the seek bar sits up here under the title (the
                 // pre-v0.3 placement) so the lyrics board below gets every
@@ -261,19 +363,20 @@ fun NowPlayingScreen(actions: NowPlayingActions, onBack: () -> Unit, onOpenSetti
                     ),
                     modifier = Modifier.fillMaxWidth()
                 )
-                Row(Modifier.fillMaxWidth()) {
+                Row(Modifier.fillMaxWidth().then(dismissDrag)) {
                     Text(formatTime(PlayerState.positionMs), color = Tokens.TextSecondary, fontSize = 12.sp)
                     Spacer(Modifier.weight(1f))
                     Text(formatTime(dur), color = Tokens.TextSecondary, fontSize = 12.sp)
                 }
                 Spacer(Modifier.height(8.dp))
                 if (showLyrics) {
+                    // No drag handler here — the panel scrolls its text.
                     LyricsPanel(track, Modifier.weight(1f))
                 } else {
-                    Spacer(Modifier.weight(1f))
+                    Box(Modifier.weight(1f).fillMaxWidth().then(dismissDrag))
                 }
                 Spacer(Modifier.height(8.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(modifier = dismissDrag, verticalAlignment = Alignment.CenterVertically) {
                     // State tints ease between muted and lit instead of snapping.
                     val shuffleTint by androidx.compose.animation.animateColorAsState(
                         targetValue = if (PlayerState.shuffle) Tokens.TextPrimary else Tokens.TextMuted,
@@ -379,7 +482,7 @@ fun NowPlayingScreen(actions: NowPlayingActions, onBack: () -> Unit, onOpenSetti
                 // Item 3: one row of equal-weight, fixed-height chips —
                 // nothing stretches, nothing wraps, nothing overflows.
                 Row(
-                    Modifier.fillMaxWidth(),
+                    Modifier.fillMaxWidth().then(dismissDrag),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -418,7 +521,90 @@ fun NowPlayingScreen(actions: NowPlayingActions, onBack: () -> Unit, onOpenSetti
                 Spacer(Modifier.height(14.dp))
             }
         }
+        if (showOutputs) {
+            OutputPickerDialog(
+                onDismiss = { showOutputs = false },
+                onPick = { id ->
+                    actions.setOutput(id)
+                    showOutputs = false
+                }
+            )
+        }
     }
+}
+
+/**
+ * Audio output picker: phone speaker, wired (while connected), and
+ * Bluetooth devices. Enumerated fresh on every open; the active row is
+ * marked from PlayerState.routedDeviceId, which the service keeps
+ * current via its routing listener — so a route changed outside the
+ * app (unplug, Bluetooth drop) shows correctly next open.
+ */
+@Composable
+private fun OutputPickerDialog(onDismiss: () -> Unit, onPick: (Int) -> Unit) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val outputs = remember { AudioOutputs.list(context) }
+    val btBlocked = remember { AudioOutputs.bluetoothNamesBlocked(context) }
+    val activeId = PlayerState.routedDeviceId
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Audio output") },
+        text = {
+            Column {
+                if (outputs.isEmpty()) {
+                    Text("No outputs found.", color = Tokens.TextMuted)
+                }
+                outputs.forEach { out ->
+                    val active = out.id == activeId
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(androidx.compose.foundation.shape.RoundedCornerShape(10.dp))
+                            .clickable { onPick(out.id) }
+                            .padding(horizontal = 6.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            when (out.kind) {
+                                AudioOutputs.Kind.SPEAKER -> Icons.Filled.Speaker
+                                AudioOutputs.Kind.WIRED -> Icons.Filled.Headphones
+                                AudioOutputs.Kind.BLUETOOTH -> Icons.Filled.Bluetooth
+                            },
+                            contentDescription = null,
+                            tint = if (active) Tokens.TextPrimary else Tokens.TextMuted,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Spacer(Modifier.width(12.dp))
+                        Text(
+                            out.name,
+                            color = if (active) Tokens.TextPrimary else Tokens.TextSecondary,
+                            fontSize = 15.sp,
+                            fontWeight = if (active) FontWeight.Medium else FontWeight.Normal,
+                            maxLines = 1,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (active) {
+                            Icon(
+                                Icons.Filled.Check, contentDescription = "Active",
+                                tint = Tokens.TextPrimary, modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                }
+                if (btBlocked && outputs.any { it.kind == AudioOutputs.Kind.BLUETOOTH }) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        "Bluetooth names stay hidden without the Nearby devices " +
+                            "permission, so devices show generic labels.",
+                        color = Tokens.TextMuted, fontSize = 12.sp
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Close") }
+        }
+    )
 }
 
 @Composable

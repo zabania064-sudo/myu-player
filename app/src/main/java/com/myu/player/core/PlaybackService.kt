@@ -8,8 +8,10 @@ import android.app.Service
 import android.content.Intent
 import android.graphics.BitmapFactory
 import android.media.AudioAttributes
+import android.media.AudioDeviceInfo
 import android.media.AudioFocusRequest
 import android.media.AudioManager
+import android.media.AudioRouting
 import android.media.MediaPlayer
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
@@ -35,6 +37,22 @@ class PlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
     private var focusRequest: AudioFocusRequest? = null
     private val handler = Handler(Looper.getMainLooper())
     private var sleepDeadline = 0L
+
+    // The output device the user picked in Now Playing. Kept here (not
+    // just pushed into the player) because playAt() resets the player
+    // per track and the pick must survive track changes.
+    private var preferredDevice: AudioDeviceInfo? = null
+
+    // Mirrors the player's real routed device into PlayerState so the
+    // output picker can mark what's actually playing — including
+    // changes made outside the app (unplug, Bluetooth drop).
+    private val routingListener = AudioRouting.OnRoutingChangedListener { router ->
+        PlayerState.routedDeviceId = try {
+            router.routedDevice?.id ?: -1
+        } catch (e: Exception) {
+            -1
+        }
+    }
 
     // Widget lyric line: refreshed on a light ~4s tick, only while playing
     // and only when the user turned "Show lyrics on widget" on.
@@ -95,9 +113,18 @@ class PlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
             setOnPreparedListener {
                 PlayerState.durationMs = it.duration.toLong()
                 PlayerState.audioSessionId = it.audioSessionId
+                PlayerState.routedDeviceId = try {
+                    it.routedDevice?.id ?: -1
+                } catch (e: Exception) {
+                    -1
+                }
                 it.start()
                 PlayerState.isPlaying = true
                 pushState()
+            }
+            try {
+                addOnRoutingChangedListener(routingListener, handler)
+            } catch (e: Exception) {
             }
         }
         handler.post(ticker)
@@ -178,6 +205,7 @@ class PlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
                 }
                 MusicWidget.refresh(this)
             }
+            ACTION_SET_OUTPUT -> setOutput(intent.getIntExtra(EXTRA_DEVICE_ID, -1))
             ACTION_TOGGLE -> if (PlayerState.isPlaying) pause() else play()
             ACTION_NEXT -> next()
             ACTION_PREV -> prev()
@@ -204,6 +232,7 @@ class PlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
                     .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
                     .build()
             )
+            applyPreferredOutput()
             player?.setDataSource(track.path)
             player?.prepareAsync()
         } catch (e: Exception) {
@@ -240,6 +269,49 @@ class PlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
             idx < PlayerState.index -> PlayerState.index -= 1
         }
         MusicWidget.refresh(this)
+    }
+
+    /**
+     * Switch playback to the output device with this AudioDeviceInfo
+     * id, live — setPreferredDevice re-routes the running player
+     * without restarting the track or losing the position. An unknown
+     * or vanished id clears the preference back to system default
+     * routing.
+     */
+    private fun setOutput(deviceId: Int) {
+        val am = audioManager ?: return
+        val device = try {
+            am.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+                .firstOrNull { it.id == deviceId }
+        } catch (e: Exception) {
+            null
+        }
+        preferredDevice = device
+        try {
+            player?.setPreferredDevice(device)
+        } catch (e: Exception) {
+        }
+    }
+
+    /** Re-apply the picked output after a player reset (per track). */
+    private fun applyPreferredOutput() {
+        val pref = preferredDevice ?: return
+        val am = audioManager ?: return
+        val alive = try {
+            am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).any { it.id == pref.id }
+        } catch (e: Exception) {
+            false
+        }
+        if (!alive) {
+            // The picked device went away (unplugged / disconnected) —
+            // forget it and let the system route by default.
+            preferredDevice = null
+            return
+        }
+        try {
+            player?.setPreferredDevice(pref)
+        } catch (e: Exception) {
+        }
     }
 
     fun play() {
@@ -442,6 +514,10 @@ class PlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
 
     override fun onDestroy() {
         handler.removeCallbacks(ticker)
+        try {
+            player?.removeOnRoutingChangedListener(routingListener)
+        } catch (e: Exception) {
+        }
         player?.release()
         player = null
         session?.release()
@@ -466,6 +542,8 @@ class PlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
         const val ACTION_CYCLE_REPEAT = "com.myu.player.CYCLE_REPEAT"
         const val ACTION_TOGGLE_WIDGET_LYRICS = "com.myu.player.TOGGLE_WIDGET_LYRICS"
         const val ACTION_CYCLE_WIDGET_LYRICS = "com.myu.player.CYCLE_WIDGET_LYRICS"
+        const val ACTION_SET_OUTPUT = "com.myu.player.SET_OUTPUT"
+        const val EXTRA_DEVICE_ID = "device_id"
         const val EXTRA_POSITION = "position"
         const val EXTRA_PATH = "path"
         const val EXTRA_PATHS = "paths"

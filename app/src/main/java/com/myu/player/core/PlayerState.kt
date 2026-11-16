@@ -34,6 +34,15 @@ object PlayerState {
     var audioSessionId: Int by mutableStateOf(0)
 
     /**
+     * AudioDeviceInfo id of the device playback is actually routed to
+     * right now (-1 = unknown). Written by the service's routing
+     * listener, so it also tracks changes made outside the app
+     * (headphones unplugged, Bluetooth dropped). The Now Playing
+     * output picker reads it to mark the active output.
+     */
+    var routedDeviceId: Int by mutableStateOf(-1)
+
+    /**
      * Now Playing disc rotation, kept OUTSIDE the composable so it never
      * restarts from zero: the screen can leave and re-enter composition,
      * the track can change, playback can pause — the angle just carries

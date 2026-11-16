@@ -280,6 +280,34 @@ fun MusicApp() {
                 }
                 scanVersion++
                 rescan()
+            },
+            // Batch variants: same per-track cleanup, but the rescan
+            // runs ONCE for the whole batch instead of once per track.
+            onTracksHidden = {
+                scanVersion++
+                rescan()
+            },
+            onTracksDeleted = { tracks ->
+                val next = favorites.toMutableSet()
+                var favsChanged = false
+                for (track in tracks) {
+                    if (next.remove(track.path)) favsChanged = true
+                    if (PlayerState.queue.any { it.path == track.path }) {
+                        sendService(PlaybackService.ACTION_REMOVE_FROM_QUEUE) { intent ->
+                            intent.putExtra(PlaybackService.EXTRA_PATH, track.path)
+                        }
+                    }
+                }
+                if (favsChanged) {
+                    favorites = next
+                    store.setFavorites(next)
+                }
+                scanVersion++
+                rescan()
+            },
+            onTracksEdited = {
+                scanVersion++
+                rescan()
             }
         )
     }
@@ -304,7 +332,12 @@ fun MusicApp() {
                 favorites = next
                 store.setFavorites(next)
             },
-            isFavorite = { track -> favorites.contains(track.path) }
+            isFavorite = { track -> favorites.contains(track.path) },
+            setOutput = { deviceId ->
+                sendService(PlaybackService.ACTION_SET_OUTPUT) { intent ->
+                    intent.putExtra(PlaybackService.EXTRA_DEVICE_ID, deviceId)
+                }
+            }
         )
     }
 

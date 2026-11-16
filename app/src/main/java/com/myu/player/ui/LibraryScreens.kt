@@ -1,7 +1,13 @@
 package com.myu.player.ui
 
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,7 +30,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.MoreVert
@@ -54,10 +62,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.myu.player.core.Id3
 import com.myu.player.core.Library
 import com.myu.player.core.PlayerState
 import com.myu.player.core.PlaylistStore
 import com.myu.player.core.Track
+import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -71,9 +81,42 @@ class LibraryActions(
     /** Track hidden via "Remove from library" (file kept on disk). */
     val onTrackHidden: (Track) -> Unit = {},
     /** Track's file deleted via "Delete file" (already gone from disk). */
-    val onTrackDeleted: (Track) -> Unit = {}
+    val onTrackDeleted: (Track) -> Unit = {},
+    /** Batch remove: files already hidden via Library.hideTrack; the
+     *  activity applies the auto-refresh/rescan ONCE for the batch. */
+    val onTracksHidden: (List<Track>) -> Unit = { list -> list.forEach(onTrackHidden) },
+    /** Batch delete: files already deleted via Library.deleteFile; the
+     *  activity cleans favorites + queue per track, rescans once. */
+    val onTracksDeleted: (List<Track>) -> Unit = { list -> list.forEach(onTrackDeleted) },
+    /** Batch tag edit finished; the activity rescans once. */
+    val onTracksEdited: () -> Unit = {}
 )
 
+/**
+ * Multi-select state for a track list: long-press enters the mode,
+ * taps toggle membership, back / the close button leaves it. Held per
+ * tab so each list keeps its own selection.
+ */
+class SelectionState {
+    var active by mutableStateOf(false)
+    var selected by mutableStateOf<Set<String>>(emptySet())
+
+    fun enter(path: String) {
+        active = true
+        selected = setOf(path)
+    }
+
+    fun toggle(path: String) {
+        selected = if (path in selected) selected - path else selected + path
+    }
+
+    fun exit() {
+        active = false
+        selected = emptySet()
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun TrackRow(
     track: Track,
@@ -82,7 +125,10 @@ fun TrackRow(
     onClick: () -> Unit,
     onToggleFavorite: () -> Unit,
     actions: LibraryActions,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    selectionMode: Boolean = false,
+    selected: Boolean = false,
+    onLongClick: () -> Unit = {}
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val rowScope = rememberCoroutineScope()
@@ -94,11 +140,42 @@ fun TrackRow(
             .fillMaxWidth()
             .padding(horizontal = 12.dp, vertical = 3.dp)
             .clip(RoundedCornerShape(14.dp))
-            .background(if (isCurrent) Tokens.SurfaceHigh else Tokens.Bg)
-            .clickable { onClick() }
+            .background(
+                when {
+                    selected -> Tokens.SurfaceHighest
+                    isCurrent -> Tokens.SurfaceHigh
+                    else -> Tokens.Bg
+                }
+            )
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
             .padding(horizontal = 10.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
+        if (selectionMode) {
+            // Selection checkbox: filled white circle + check when
+            // picked, hollow ring otherwise — the app's monochrome
+            // treatment, no new accent color.
+            Box(
+                Modifier
+                    .size(26.dp)
+                    .clip(CircleShape)
+                    .background(if (selected) Tokens.TextPrimary else Tokens.Bg)
+                    .border(
+                        1.5.dp,
+                        if (selected) Tokens.TextPrimary else Tokens.TextMuted,
+                        CircleShape
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                if (selected) {
+                    Icon(
+                        Icons.Filled.Check, contentDescription = "Selected",
+                        tint = Tokens.Bg, modifier = Modifier.size(16.dp)
+                    )
+                }
+            }
+            Spacer(Modifier.width(10.dp))
+        }
         CoverImage(track, 52.dp)
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
@@ -122,6 +199,7 @@ fun TrackRow(
             Spacer(Modifier.width(4.dp))
         }
         Text(formatTime(track.durationMs), color = Tokens.TextMuted, fontSize = 12.sp)
+        if (!selectionMode) {
         IconButton(onClick = onToggleFavorite, modifier = Modifier.size(40.dp)) {
             Icon(
                 if (isFavorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
@@ -160,6 +238,7 @@ fun TrackRow(
                     onClick = { menu = false; confirmDelete = true }
                 )
             }
+        }
         }
     }
     if (confirmDelete) {
@@ -228,6 +307,352 @@ fun TrackRow(
     }
 }
 
+/** Header shown while selecting: close, count, select-all, clear. */
+@Composable
+private fun SelectionHeader(selection: SelectionState, shownPaths: List<String>) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 8.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        IconButton(onClick = { selection.exit() }) {
+            Icon(
+                Icons.Filled.Close, contentDescription = "Exit selection",
+                tint = Tokens.TextPrimary
+            )
+        }
+        Text(
+            "${selection.selected.size} selected",
+            color = Tokens.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold
+        )
+        Spacer(Modifier.weight(1f))
+        TextButton(onClick = { selection.selected = shownPaths.toSet() }) {
+            Text("Select all", color = Tokens.TextPrimary)
+        }
+        TextButton(onClick = { selection.selected = emptySet() }) {
+            Text("Clear", color = Tokens.TextMuted)
+        }
+    }
+}
+
+@Composable
+private fun BatchAction(
+    modifier: Modifier = Modifier,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    enabled: Boolean,
+    onClick: () -> Unit
+) {
+    Column(
+        modifier
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(enabled = enabled) { onClick() }
+            .padding(vertical = 8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Icon(
+            icon, contentDescription = label,
+            tint = if (enabled) Tokens.TextPrimary else Tokens.TextMuted,
+            modifier = Modifier.size(22.dp)
+        )
+        Spacer(Modifier.height(3.dp))
+        Text(
+            label, fontSize = 11.sp, maxLines = 1,
+            color = if (enabled) Tokens.TextPrimary else Tokens.TextMuted
+        )
+    }
+}
+
+/**
+ * The batch action bar pinned under a list while selecting: Delete
+ * (remove-from-library or delete-file, same two choices as the
+ * per-track menu), Add to playlist, Favorite/Unfavorite, and Batch
+ * edit (shared Artist / Album / cover via the Id3 writer, MP3 only).
+ * Remove/delete run the activity's rescan ONCE for the whole batch.
+ */
+@Composable
+private fun BatchBar(
+    selection: SelectionState,
+    favorites: Set<String>,
+    onFavorites: (Set<String>) -> Unit,
+    actions: LibraryActions
+) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val scope = rememberCoroutineScope()
+    val selectedTracks = remember(selection.selected) {
+        Library.tracks.filter { it.path in selection.selected }
+    }
+    val count = selection.selected.size
+    var deleteChoice by remember { mutableStateOf(false) }
+    var confirmDelete by remember { mutableStateOf(false) }
+    var playlistPicker by remember { mutableStateOf(false) }
+    var creatingPlaylist by remember { mutableStateOf(false) }
+    var newPlaylistName by remember { mutableStateOf("") }
+    var editSheet by remember { mutableStateOf(false) }
+    var editArtist by remember { mutableStateOf("") }
+    var editAlbum by remember { mutableStateOf("") }
+    var editCover by remember { mutableStateOf<ByteArray?>(null) }
+
+    val pickCover = rememberLauncherForActivityResult(
+        ActivityResultContracts.GetContent()
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val bytes = withContext(Dispatchers.IO) {
+                    try {
+                        context.contentResolver.openInputStream(uri)?.readBytes()
+                    } catch (e: Exception) {
+                        null
+                    }
+                }
+                if (bytes != null) editCover = bytes
+            }
+        }
+    }
+
+    fun toast(msg: String) =
+        android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_SHORT).show()
+
+    fun addToPlaylist(pl: PlaylistStore.Playlist, all: List<PlaylistStore.Playlist>) {
+        var added = 0
+        for (t in selectedTracks) {
+            if (t.path !in pl.paths) {
+                pl.paths.add(t.path)
+                added++
+            }
+        }
+        actions.store.setPlaylists(all)
+        toast(if (added > 0) "Added $added to ${pl.name}" else "Already in ${pl.name}")
+        selection.exit()
+    }
+
+    val allFav = count > 0 && selectedTracks.all { it.path in favorites }
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .background(Tokens.Surface)
+            .padding(horizontal = 8.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        BatchAction(Modifier.weight(1f), Icons.Filled.Delete, "Delete", count > 0) {
+            deleteChoice = true
+        }
+        BatchAction(Modifier.weight(1f), Icons.Filled.QueueMusic, "Playlist", count > 0) {
+            playlistPicker = true
+        }
+        BatchAction(
+            Modifier.weight(1f),
+            if (allFav) Icons.Filled.FavoriteBorder else Icons.Filled.Favorite,
+            if (allFav) "Unfavorite" else "Favorite",
+            count > 0
+        ) {
+            val paths = selection.selected
+            onFavorites(if (allFav) favorites - paths else favorites + paths)
+            selection.exit()
+        }
+        BatchAction(Modifier.weight(1f), Icons.Filled.Edit, "Edit", count > 0) {
+            editSheet = true
+        }
+    }
+
+    if (deleteChoice) {
+        AlertDialog(
+            onDismissRequest = { deleteChoice = false },
+            title = { Text("$count tracks selected") },
+            text = {
+                Column {
+                    Text(
+                        "Remove them from the library only, or delete the files themselves?",
+                        color = Tokens.TextSecondary, fontSize = 14.sp
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    TextButton(onClick = {
+                        deleteChoice = false
+                        val sel = selectedTracks
+                        sel.forEach { Library.hideTrack(context, it) }
+                        actions.onTracksHidden(sel)
+                        toast("Removed ${sel.size} from library")
+                        selection.exit()
+                    }) { Text("Remove from library", color = Tokens.TextPrimary) }
+                    TextButton(onClick = {
+                        deleteChoice = false
+                        confirmDelete = true
+                    }) { Text("Delete files…", color = Tokens.Danger) }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { deleteChoice = false }) { Text("Cancel") }
+            }
+        )
+    }
+    if (confirmDelete) {
+        AlertDialog(
+            onDismissRequest = { confirmDelete = false },
+            title = { Text("Delete $count files?") },
+            text = { Text("Delete $count files from the device? This can't be undone.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmDelete = false
+                    val sel = selectedTracks
+                    scope.launch {
+                        withContext(Dispatchers.IO) {
+                            sel.forEach { Library.deleteFile(context, it) }
+                        }
+                        // queue entries + favorites are cleaned by the
+                        // activity callback, then one rescan for the batch
+                        actions.onTracksDeleted(sel)
+                        toast("Deleted ${sel.size} files")
+                        selection.exit()
+                    }
+                }) { Text("Delete", color = Tokens.Danger) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDelete = false }) { Text("Cancel") }
+            }
+        )
+    }
+    if (playlistPicker) {
+        val lists = actions.store.playlists()
+        AlertDialog(
+            onDismissRequest = { playlistPicker = false },
+            title = { Text("Add $count tracks to…") },
+            text = {
+                Column {
+                    if (lists.isEmpty()) Text("No playlists yet.")
+                    lists.forEach { pl ->
+                        TextButton(onClick = {
+                            playlistPicker = false
+                            addToPlaylist(pl, lists)
+                        }) { Text(pl.name) }
+                    }
+                    TextButton(onClick = {
+                        playlistPicker = false
+                        creatingPlaylist = true
+                    }) { Text("New playlist…") }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { playlistPicker = false }) { Text("Close") }
+            }
+        )
+    }
+    if (creatingPlaylist) {
+        AlertDialog(
+            onDismissRequest = { creatingPlaylist = false },
+            title = { Text("New playlist") },
+            text = {
+                OutlinedTextField(
+                    value = newPlaylistName, onValueChange = { newPlaylistName = it },
+                    placeholder = { Text("Name") }, singleLine = true
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val name = newPlaylistName.trim()
+                    if (name.isNotEmpty()) {
+                        val all = actions.store.playlists()
+                        if (all.none { it.name == name }) {
+                            val pl = PlaylistStore.Playlist(name, mutableListOf())
+                            addToPlaylist(pl, all + pl)
+                        }
+                    }
+                    newPlaylistName = ""
+                    creatingPlaylist = false
+                }) { Text("Create") }
+            },
+            dismissButton = {
+                TextButton(onClick = { creatingPlaylist = false }) { Text("Cancel") }
+            }
+        )
+    }
+    if (editSheet) {
+        AlertDialog(
+            onDismissRequest = { editSheet = false },
+            title = { Text("Edit $count tracks") },
+            text = {
+                Column {
+                    Text(
+                        "Only the fields you fill in are overwritten — blank keeps " +
+                            "each track's own value. Applies to MP3 files only.",
+                        color = Tokens.TextMuted, fontSize = 13.sp
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    OutlinedTextField(
+                        value = editArtist, onValueChange = { editArtist = it },
+                        label = { Text("Artist") }, singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = editAlbum, onValueChange = { editAlbum = it },
+                        label = { Text("Album") }, singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        TextButton(onClick = { pickCover.launch("image/*") }) {
+                            Text("Choose cover image", color = Tokens.TextPrimary)
+                        }
+                        if (editCover != null) {
+                            Icon(
+                                Icons.Filled.Check, contentDescription = null,
+                                tint = Tokens.TextPrimary, modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text("Cover set", color = Tokens.TextSecondary, fontSize = 13.sp)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = editArtist.isNotBlank() || editAlbum.isNotBlank() || editCover != null,
+                    onClick = {
+                        editSheet = false
+                        val sel = selectedTracks
+                        val artist = editArtist.trim().ifBlank { null }
+                        val album = editAlbum.trim().ifBlank { null }
+                        val cover = editCover
+                        scope.launch {
+                            val res = withContext(Dispatchers.IO) {
+                                var ok = 0
+                                var skipped = 0
+                                var failed = 0
+                                for (t in sel) {
+                                    if (!t.path.endsWith(".mp3", ignoreCase = true)) {
+                                        skipped++
+                                        continue
+                                    }
+                                    val done = Id3.write(
+                                        File(t.path),
+                                        artist = artist, album = album, cover = cover
+                                    )
+                                    if (done) ok++ else failed++
+                                }
+                                Triple(ok, skipped, failed)
+                            }
+                            sel.forEach { CoverCache.invalidate(it.path) }
+                            actions.onTracksEdited()
+                            val parts = mutableListOf("Edited ${res.first}")
+                            if (res.second > 0) parts += "${res.second} skipped (not MP3)"
+                            if (res.third > 0) parts += "${res.third} failed"
+                            toast(parts.joinToString(" · "))
+                            editArtist = ""
+                            editAlbum = ""
+                            editCover = null
+                            selection.exit()
+                        }
+                    }
+                ) { Text("Apply") }
+            },
+            dismissButton = {
+                TextButton(onClick = { editSheet = false }) { Text("Cancel") }
+            }
+        )
+    }
+}
+
 @Composable
 fun TracksTab(actions: LibraryActions, favorites: Set<String>, onFavorites: (Set<String>) -> Unit) {
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -240,6 +665,9 @@ fun TracksTab(actions: LibraryActions, favorites: Set<String>, onFavorites: (Set
     // it survives restarts and rescans.
     var sort by remember { mutableStateOf(uiPrefs.getString("track_sort", "title") ?: "title") }
     var sortMenu by remember { mutableStateOf(false) }
+    // Multi-select: long-press a row to enter, taps toggle, back exits.
+    val selection = remember { SelectionState() }
+    BackHandler(enabled = selection.active) { selection.exit() }
     val all = Library.tracks
     val filtered = all.filter {
         (!favOnly || favorites.contains(it.path)) &&
@@ -253,6 +681,9 @@ fun TracksTab(actions: LibraryActions, favorites: Set<String>, onFavorites: (Set
         else -> filtered.sortedBy { it.title.lowercase() }
     }
     Column(Modifier.fillMaxSize()) {
+        if (selection.active) {
+            SelectionHeader(selection, shown.map { it.path })
+        }
         Row(
             Modifier
                 .fillMaxWidth()
@@ -344,13 +775,15 @@ fun TracksTab(actions: LibraryActions, favorites: Set<String>, onFavorites: (Set
         }
         Spacer(Modifier.height(8.dp))
         if (shown.isEmpty()) {
-            EmptyState(
-                if (all.isEmpty()) "No tracks found yet.\nGrant audio access, then rescan in Settings."
-                else "Nothing matches."
-            )
+            Box(Modifier.weight(1f)) {
+                EmptyState(
+                    if (all.isEmpty()) "No tracks found yet.\nGrant audio access, then rescan in Settings."
+                    else "Nothing matches."
+                )
+            }
         } else {
             LazyColumn(
-                Modifier.fillMaxSize(),
+                Modifier.weight(1f),
                 contentPadding = PaddingValues(bottom = 12.dp)
             ) {
                 items(shown, key = { it.path }) { track ->
@@ -359,16 +792,28 @@ fun TracksTab(actions: LibraryActions, favorites: Set<String>, onFavorites: (Set
                         track = track,
                         isCurrent = PlayerState.current?.path == track.path,
                         isFavorite = favorites.contains(track.path),
-                        onClick = { actions.playQueue(shown, shown.indexOf(track)) },
+                        onClick = {
+                            if (selection.active) {
+                                selection.toggle(track.path)
+                            } else {
+                                actions.playQueue(shown, shown.indexOf(track))
+                            }
+                        },
                         onToggleFavorite = {
                             val next = favorites.toMutableSet()
                             if (!next.add(track.path)) next.remove(track.path)
                             onFavorites(next)
                         },
-                        actions = actions
+                        actions = actions,
+                        selectionMode = selection.active,
+                        selected = track.path in selection.selected,
+                        onLongClick = { if (!selection.active) selection.enter(track.path) }
                     )
                 }
             }
+        }
+        if (selection.active) {
+            BatchBar(selection, favorites, onFavorites, actions)
         }
     }
 }
@@ -389,11 +834,19 @@ private fun GroupTab(
     onFavorites: (Set<String>) -> Unit
 ) {
     var open by remember { mutableStateOf<String?>(null) }
+    val selection = remember { SelectionState() }
     val current = open
     if (current != null) {
         val list = groups[current] ?: emptyList()
+        BackHandler(enabled = selection.active) { selection.exit() }
         Column(Modifier.fillMaxSize()) {
-            TextButton(onClick = { open = null }) { Text("‹ All", color = Tokens.TextPrimary) }
+            TextButton(onClick = {
+                selection.exit()
+                open = null
+            }) { Text("‹ All", color = Tokens.TextPrimary) }
+            if (selection.active) {
+                SelectionHeader(selection, list.map { it.path })
+            }
             Row(
                 Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
@@ -406,22 +859,34 @@ private fun GroupTab(
                 }
             }
             Spacer(Modifier.height(6.dp))
-            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 12.dp)) {
+            LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = 12.dp)) {
                 items(list, key = { it.path }) { track ->
                     TrackRow(
                         modifier = Modifier.animateItem(),
                         track = track,
                         isCurrent = PlayerState.current?.path == track.path,
                         isFavorite = favorites.contains(track.path),
-                        onClick = { actions.playQueue(list, list.indexOf(track)) },
+                        onClick = {
+                            if (selection.active) {
+                                selection.toggle(track.path)
+                            } else {
+                                actions.playQueue(list, list.indexOf(track))
+                            }
+                        },
                         onToggleFavorite = {
                             val next = favorites.toMutableSet()
                             if (!next.add(track.path)) next.remove(track.path)
                             onFavorites(next)
                         },
-                        actions = actions
+                        actions = actions,
+                        selectionMode = selection.active,
+                        selected = track.path in selection.selected,
+                        onLongClick = { if (!selection.active) selection.enter(track.path) }
                     )
                 }
+            }
+            if (selection.active) {
+                BatchBar(selection, favorites, onFavorites, actions)
             }
         }
         return
@@ -476,37 +941,57 @@ fun PlaylistsTab(actions: LibraryActions, favorites: Set<String>, onFavorites: (
     var creating by remember { mutableStateOf(false) }
     var newName by remember { mutableStateOf("") }
     var openName by remember { mutableStateOf<String?>(null) }
+    val selection = remember { SelectionState() }
     val byPath = remember(Library.tracks) { Library.tracks.associateBy { it.path } }
 
     val openList = lists.find { it.name == openName }
     if (openList != null) {
         val tracks = openList.paths.mapNotNull { byPath[it] }
+        BackHandler(enabled = selection.active) { selection.exit() }
         Column(Modifier.fillMaxSize()) {
-            TextButton(onClick = { openName = null }) { Text("‹ Playlists", color = Tokens.TextPrimary) }
+            TextButton(onClick = {
+                selection.exit()
+                openName = null
+            }) { Text("‹ Playlists", color = Tokens.TextPrimary) }
             Text(
                 openList.name, color = Tokens.TextPrimary, fontSize = 19.sp, fontWeight = FontWeight.Bold,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
             )
+            if (selection.active) {
+                SelectionHeader(selection, tracks.map { it.path })
+            }
             if (tracks.isEmpty()) {
                 EmptyState("Empty — add tracks from any list's ⋮ menu.")
             } else {
-                LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 12.dp)) {
+                LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = 12.dp)) {
                     items(tracks, key = { it.path }) { track ->
                         TrackRow(
                             modifier = Modifier.animateItem(),
                             track = track,
                             isCurrent = PlayerState.current?.path == track.path,
                             isFavorite = favorites.contains(track.path),
-                            onClick = { actions.playQueue(tracks, tracks.indexOf(track)) },
+                            onClick = {
+                                if (selection.active) {
+                                    selection.toggle(track.path)
+                                } else {
+                                    actions.playQueue(tracks, tracks.indexOf(track))
+                                }
+                            },
                             onToggleFavorite = {
                                 val next = favorites.toMutableSet()
                                 if (!next.add(track.path)) next.remove(track.path)
                                 onFavorites(next)
                             },
-                            actions = actions
+                            actions = actions,
+                            selectionMode = selection.active,
+                            selected = track.path in selection.selected,
+                            onLongClick = { if (!selection.active) selection.enter(track.path) }
                         )
                     }
                 }
+            }
+            if (selection.active) {
+                BatchBar(selection, favorites, onFavorites, actions)
             }
         }
         return
