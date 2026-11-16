@@ -135,6 +135,49 @@ class PlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
                     MusicWidget.refresh(this)
                 }
             }
+            ACTION_TOGGLE_SHUFFLE -> {
+                PlayerState.shuffle = !PlayerState.shuffle
+                getSharedPreferences("playback", MODE_PRIVATE).edit()
+                    .putBoolean("shuffle", PlayerState.shuffle).apply()
+                MusicWidget.refresh(this)
+            }
+            ACTION_CYCLE_REPEAT -> {
+                PlayerState.repeatMode = when (PlayerState.repeatMode) {
+                    RepeatMode.OFF -> RepeatMode.ALL
+                    RepeatMode.ALL -> RepeatMode.ONE
+                    RepeatMode.ONE -> RepeatMode.OFF
+                }
+                getSharedPreferences("playback", MODE_PRIVATE).edit()
+                    .putString("repeat_mode", PlayerState.repeatMode.name).apply()
+                MusicWidget.refresh(this)
+            }
+            ACTION_TOGGLE_WIDGET_LYRICS -> {
+                // The widget's own expand/collapse chevron — flips the
+                // same "widget/show_lyrics" pref the Settings toggle
+                // uses, so the two stay in sync both ways.
+                val prefs = getSharedPreferences("widget", MODE_PRIVATE)
+                prefs.edit()
+                    .putBoolean("show_lyrics", !prefs.getBoolean("show_lyrics", false))
+                    .apply()
+                MusicWidget.refresh(this)
+            }
+            ACTION_CYCLE_WIDGET_LYRICS -> {
+                // Advance the widget lyrics version to the next one the
+                // CURRENT track actually has, persisted as a chip label
+                // in "widget/lyrics_lang".
+                val track = PlayerState.current
+                if (track != null) {
+                    val versions = MusicWidget.lyricsVersions(track)
+                    if (versions.size >= 2) {
+                        val labels = versions.map { MusicWidget.lyricsChipLabel(it) }
+                        val prefs = getSharedPreferences("widget", MODE_PRIVATE)
+                        val idx = labels.indexOf(prefs.getString("lyrics_lang", null))
+                        val next = labels[((if (idx < 0) 0 else idx) + 1) % labels.size]
+                        prefs.edit().putString("lyrics_lang", next).apply()
+                    }
+                }
+                MusicWidget.refresh(this)
+            }
             ACTION_TOGGLE -> if (PlayerState.isPlaying) pause() else play()
             ACTION_NEXT -> next()
             ACTION_PREV -> prev()
@@ -419,6 +462,10 @@ class PlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
         const val ACTION_SEEK = "com.myu.player.SEEK"
         const val ACTION_REMOVE_FROM_QUEUE = "com.myu.player.REMOVE_FROM_QUEUE"
         const val ACTION_TOGGLE_FAVORITE = "com.myu.player.TOGGLE_FAVORITE"
+        const val ACTION_TOGGLE_SHUFFLE = "com.myu.player.TOGGLE_SHUFFLE"
+        const val ACTION_CYCLE_REPEAT = "com.myu.player.CYCLE_REPEAT"
+        const val ACTION_TOGGLE_WIDGET_LYRICS = "com.myu.player.TOGGLE_WIDGET_LYRICS"
+        const val ACTION_CYCLE_WIDGET_LYRICS = "com.myu.player.CYCLE_WIDGET_LYRICS"
         const val EXTRA_POSITION = "position"
         const val EXTRA_PATH = "path"
         const val EXTRA_PATHS = "paths"

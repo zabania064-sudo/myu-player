@@ -239,6 +239,9 @@ fun MusicApp() {
     // The widget heart mirrors favorites — keep it in sync with in-app changes.
     LaunchedEffect(favorites) { MusicWidget.refresh(context) }
 
+    // The widget also shows shuffle / repeat state — same treatment.
+    LaunchedEffect(PlayerState.shuffle, PlayerState.repeatMode) { MusicWidget.refresh(context) }
+
     val libraryActions = remember {
         LibraryActions(
             playQueue = { list, index ->

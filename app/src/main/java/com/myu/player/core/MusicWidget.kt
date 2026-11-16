@@ -22,7 +22,17 @@ import kotlin.math.floor
  * Home-screen widget, styled after Grimm's preferred reference: a wide
  * frosted translucent dark card, a small music-note badge at the top
  * left, the cover on the left, title/artist on the right, and a controls
- * row (prev / play-pause / next / favorite heart).
+ * row (shuffle / prev / play-pause / next / repeat / favorite heart).
+ * The shuffle and repeat buttons mirror Now Playing's state language:
+ * dim = off, lit = on, and repeat cycles OFF → ALL → ONE.
+ *
+ * Three layouts share one set of view IDs, picked per widget instance
+ * from its current size (AppWidgetManager options): the standard layout
+ * fills its height with weighted spacers so the text block centers and
+ * the controls pin to the bottom; tall placements (>= ~170dp high) get
+ * a variant with a full-width bottom controls bar; narrow/short
+ * placements get a compact variant with a smaller cover and buttons so
+ * nothing clips at the 250x110dp minimum.
  *
  * The cover follows the app's Disc⇄Box option (the "ui/box_mode" pref
  * Now Playing has used since v0.3.2), defaulting to Box: Box = square
@@ -33,11 +43,23 @@ import kotlin.math.floor
  * Optional lyric line ("widget/show_lyrics", default OFF): one line of
  * the track's embedded lyrics under the artist, chosen by progress
  * estimate — the lyrics are unsynced text, so the line index is
- * floor((position / duration) * lineCount), clamped.
+ * floor((position / duration) * lineCount), clamped. The chevron at the
+ * end of the controls row flips that same pref from the widget itself,
+ * and when the track has several lyrics versions a small chip next to
+ * the line (JP / Rōmaji / EN) cycles them; the choice persists in
+ * "widget/lyrics_lang" and falls back to the first version a track has.
  */
 class MusicWidget : AppWidgetProvider() {
     override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) {
-        for (id in ids) manager.updateAppWidget(id, buildViews(context))
+        for (id in ids) manager.updateAppWidget(id, buildViews(context, id))
+    }
+
+    override fun onAppWidgetOptionsChanged(
+        context: Context, manager: AppWidgetManager, id: Int, newOptions: android.os.Bundle
+    ) {
+        // A resize can cross a layout-variant threshold — rebuild so the
+        // widget re-fills its new space immediately.
+        manager.updateAppWidget(id, buildViews(context, id))
     }
 
     companion object {
@@ -50,8 +72,33 @@ class MusicWidget : AppWidgetProvider() {
             context.getSharedPreferences("widget", Context.MODE_PRIVATE)
                 .getBoolean("show_lyrics", false)
 
-        fun buildViews(context: Context): RemoteViews {
-            val views = RemoteViews(context.packageName, R.layout.widget_music)
+        fun buildViews(context: Context): RemoteViews = buildViews(context, null)
+
+        /**
+         * Pick the layout variant for a widget instance's current size.
+         * The host reports the size in the widget options (dp); when it
+         * is unknown (no id, or a host that reports nothing) the
+         * standard layout is the safe default — it fills any height.
+         */
+        private fun layoutFor(context: Context, appWidgetId: Int?): Int {
+            if (appWidgetId == null) return R.layout.widget_music
+            val opts = try {
+                AppWidgetManager.getInstance(context).getAppWidgetOptions(appWidgetId)
+            } catch (e: Exception) {
+                null
+            } ?: return R.layout.widget_music
+            val w = opts.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 0)
+            val h = opts.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 0)
+            if (w <= 0 || h <= 0) return R.layout.widget_music
+            return when {
+                h >= 170 -> R.layout.widget_music_tall
+                w >= 330 -> R.layout.widget_music
+                else -> R.layout.widget_music_compact
+            }
+        }
+
+        fun buildViews(context: Context, appWidgetId: Int?): RemoteViews {
+            val views = RemoteViews(context.packageName, layoutFor(context, appWidgetId))
             val track = PlayerState.current
             views.setTextViewText(R.id.widget_title, track?.title ?: "Music")
             views.setTextViewText(R.id.widget_artist, track?.artist ?: "built by Myu")
@@ -77,15 +124,51 @@ class MusicWidget : AppWidgetProvider() {
                 R.id.widget_fav,
                 if (isFav) R.drawable.ic_heart else R.drawable.ic_heart_border
             )
-            // Lyric line — only when the toggle is on and the track has
-            // embedded lyrics. No lyrics: no line, no placeholder.
-            val lyric = if (track != null && widgetLyricsOn(context)) lyricLine(track) else null
-            if (lyric != null) {
-                views.setViewVisibility(R.id.widget_lyric, View.VISIBLE)
-                views.setTextViewText(R.id.widget_lyric, lyric)
+            // Shuffle / repeat mirror Now Playing: dim when off, lit
+            // when on; repeat-one gets its own icon, like in the app.
+            views.setImageViewResource(
+                R.id.widget_shuffle,
+                if (PlayerState.shuffle) R.drawable.ic_shuffle_on else R.drawable.ic_shuffle_off
+            )
+            views.setImageViewResource(
+                R.id.widget_repeat,
+                when (PlayerState.repeatMode) {
+                    RepeatMode.OFF -> R.drawable.ic_repeat_off
+                    RepeatMode.ALL -> R.drawable.ic_repeat_on
+                    RepeatMode.ONE -> R.drawable.ic_repeat_one
+                }
+            )
+            // Lyric row — only when the toggle is on and the track has
+            // embedded lyrics. No lyrics: no row, no placeholder. The
+            // version chip rides next to the line when the track has
+            // more than one lyrics version; a single-version track
+            // shows just the line.
+            val versions = if (track != null) lyricsVersions(track) else emptyList()
+            val selected = if (track != null && widgetLyricsOn(context)) {
+                selectedLyricsEntry(context, versions)
             } else {
-                views.setViewVisibility(R.id.widget_lyric, View.GONE)
+                null
             }
+            val lyric = if (track != null && selected != null) lyricLine(track, selected) else null
+            if (lyric != null && selected != null) {
+                views.setViewVisibility(R.id.widget_lyric_row, View.VISIBLE)
+                views.setTextViewText(R.id.widget_lyric, lyric)
+                if (versions.size >= 2) {
+                    views.setViewVisibility(R.id.widget_lyric_chip, View.VISIBLE)
+                    views.setTextViewText(R.id.widget_lyric_chip, lyricsChipLabel(selected))
+                } else {
+                    views.setViewVisibility(R.id.widget_lyric_chip, View.GONE)
+                }
+            } else {
+                views.setViewVisibility(R.id.widget_lyric_row, View.GONE)
+            }
+            // Expand/collapse chevron at the end of the controls row:
+            // ▾ while the lyrics section is off, ▴ while it is on. It
+            // drives the same "widget/show_lyrics" pref as Settings.
+            views.setTextViewText(
+                R.id.widget_lyrics_toggle,
+                if (widgetLyricsOn(context)) "▴" else "▾"
+            )
             fun svc(code: Int, action: String, path: String? = null): PendingIntent {
                 val intent = Intent(context, PlaybackService::class.java).setAction(action)
                 if (path != null) intent.putExtra(PlaybackService.EXTRA_PATH, path)
@@ -101,6 +184,10 @@ class MusicWidget : AppWidgetProvider() {
                 R.id.widget_fav,
                 svc(14, PlaybackService.ACTION_TOGGLE_FAVORITE, track?.path)
             )
+            views.setOnClickPendingIntent(R.id.widget_shuffle, svc(15, PlaybackService.ACTION_TOGGLE_SHUFFLE))
+            views.setOnClickPendingIntent(R.id.widget_repeat, svc(16, PlaybackService.ACTION_CYCLE_REPEAT))
+            views.setOnClickPendingIntent(R.id.widget_lyric_chip, svc(17, PlaybackService.ACTION_CYCLE_WIDGET_LYRICS))
+            views.setOnClickPendingIntent(R.id.widget_lyrics_toggle, svc(18, PlaybackService.ACTION_TOGGLE_WIDGET_LYRICS))
             // Card body opens the app — Now Playing when something is
             // loaded (MainActivity decides via PlayerState).
             val open = PendingIntent.getActivity(
@@ -116,14 +203,45 @@ class MusicWidget : AppWidgetProvider() {
             return views
         }
 
+        /** The track's embedded lyrics versions that actually have text. */
+        fun lyricsVersions(track: Track): List<Id3.Lyrics> =
+            Library.embeddedLyrics(track).filter { it.text.isNotBlank() }
+
         /**
-         * The estimated current lyric line: the first non-empty embedded
-         * lyrics entry (the same one the Now Playing panel opens on),
-         * split into non-empty lines, indexed by playback progress.
+         * Short chip label for a lyrics version — the same distinctions
+         * as the in-player lyrics switch (lyricsLabel), compressed:
+         * JP / Rōmaji / EN.
          */
-        private fun lyricLine(track: Track): String? {
-            val entry = Library.embeddedLyrics(track)
-                .firstOrNull { it.text.isNotBlank() } ?: return null
+        fun lyricsChipLabel(l: Id3.Lyrics): String {
+            val d = l.desc.trim()
+            return when {
+                d.equals("Romaji", ignoreCase = true) ||
+                    d.equals("Rōmaji", ignoreCase = true) -> "Rōmaji"
+                l.lang.startsWith("jpn") || l.lang.startsWith("ja") -> "JP"
+                l.lang.startsWith("eng") || l.lang.startsWith("en") -> "EN"
+                d.isNotBlank() -> d
+                l.lang.isNotBlank() -> l.lang.uppercase()
+                else -> "Lyrics"
+            }
+        }
+
+        /**
+         * The version the widget shows: the persisted "widget/
+         * lyrics_lang" choice when the current track has that version,
+         * otherwise the track's first available version.
+         */
+        fun selectedLyricsEntry(context: Context, versions: List<Id3.Lyrics>): Id3.Lyrics? {
+            if (versions.isEmpty()) return null
+            val want = context.getSharedPreferences("widget", Context.MODE_PRIVATE)
+                .getString("lyrics_lang", null) ?: return versions.first()
+            return versions.firstOrNull { lyricsChipLabel(it) == want } ?: versions.first()
+        }
+
+        /**
+         * The estimated current lyric line from the SELECTED version:
+         * its non-empty lines, indexed by playback progress.
+         */
+        private fun lyricLine(track: Track, entry: Id3.Lyrics): String? {
             val lines = entry.text.lines().map { it.trim() }.filter { it.isNotEmpty() }
             if (lines.isEmpty()) return null
             val dur = if (PlayerState.durationMs > 0) PlayerState.durationMs else track.durationMs
@@ -214,10 +332,9 @@ class MusicWidget : AppWidgetProvider() {
             try {
                 val manager = AppWidgetManager.getInstance(context)
                 val ids = manager.getAppWidgetIds(ComponentName(context, MusicWidget::class.java))
-                if (ids.isNotEmpty()) {
-                    val views = buildViews(context)
-                    for (id in ids) manager.updateAppWidget(id, views)
-                }
+                // Per-id builds: each placed widget may sit at a
+                // different size and need a different layout variant.
+                for (id in ids) manager.updateAppWidget(id, buildViews(context, id))
             } catch (e: Exception) {
                 // no widget placed yet — fine
             }
