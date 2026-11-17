@@ -39,6 +39,10 @@ import androidx.compose.ui.unit.dp
 import com.myu.player.core.Library
 import com.myu.player.core.Track
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.util.concurrent.ConcurrentHashMap
 
@@ -80,22 +84,35 @@ object CoverCache {
     }
     private val missing = ConcurrentHashMap<String, Boolean>()
 
+    // v0.4.2: same pile-up shape as the old video thumbnails — every
+    // row fired its own decode onto the unbounded IO pool during a
+    // fling, and cancelled rows' decodes ran to completion anyway.
+    // A 2-permit gate with a cancellable acquire means at most 2
+    // cover reads/decodes run at once and rows that scrolled away
+    // while queued are skipped entirely.
+    private val decodeGate = Semaphore(2)
+
     fun get(path: String): Bitmap? = synchronized(lock) { cache[path] }
     fun isMissing(path: String): Boolean = missing.containsKey(path)
 
     suspend fun load(track: Track): Bitmap? {
         get(track.path)?.let { return it }
         if (missing.containsKey(track.path)) return null
-        val bmp = withContext(Dispatchers.IO) {
-            val bytes = Library.embeddedCover(track) ?: return@withContext null
-            Library.decodeCoverSampled(bytes, MAX_PX)
+        return decodeGate.withPermit {
+            get(track.path)?.let { return@withPermit it }
+            if (missing.containsKey(track.path)) return@withPermit null
+            if (!currentCoroutineContext().isActive) return@withPermit null
+            val bmp = withContext(Dispatchers.IO) {
+                val bytes = Library.embeddedCover(track) ?: return@withContext null
+                Library.decodeCoverSampled(bytes, MAX_PX)
+            }
+            if (bmp != null) {
+                synchronized(lock) { cache[track.path] = bmp }
+            } else {
+                missing[track.path] = true
+            }
+            bmp
         }
-        if (bmp != null) {
-            synchronized(lock) { cache[track.path] = bmp }
-        } else {
-            missing[track.path] = true
-        }
-        return bmp
     }
 
     fun invalidate(path: String) {

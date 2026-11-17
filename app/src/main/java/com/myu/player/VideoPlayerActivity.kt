@@ -94,6 +94,7 @@ import androidx.media3.common.text.CueGroup
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.SeekParameters
@@ -116,7 +117,9 @@ import com.myu.player.ui.Tokens
 import com.myu.player.ui.clickableScale
 import com.myu.player.ui.formatTime
 import java.io.File
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /** Software-first codec selector for the "hardware decoding off" setting. */
 @OptIn(UnstableApi::class)
@@ -361,6 +364,7 @@ private fun PlayerScreen(
 ) {
     val context = LocalContext.current
     val store = remember { VideoStore(context) }
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
     val skipSeconds = remember { VideoPrefs.skipSeconds(context) }
     val dtSeconds = remember { VideoPrefs.doubleTapSeconds(context) }
     val resumeEnabled = remember { VideoPrefs.resumeEnabled(context) }
@@ -399,7 +403,7 @@ private fun PlayerScreen(
 
     val mediaSourceFactory = remember {
         val httpFactory = DefaultHttpDataSource.Factory()
-            .setUserAgent(userAgent?.ifBlank { null } ?: "Music/0.4.1 (Myu Player)")
+            .setUserAgent(userAgent?.ifBlank { null } ?: "Music/0.4.2 (Myu Player)")
             .setAllowCrossProtocolRedirects(true)
         if (headers.isNotEmpty()) httpFactory.setDefaultRequestProperties(headers)
         DefaultMediaSourceFactory(DefaultDataSource.Factory(context, httpFactory))
@@ -415,6 +419,18 @@ private fun PlayerScreen(
                 )
             )
             .setMediaSourceFactory(mediaSourceFactory)
+            // v0.4.2 buffer tuning: the stock DefaultLoadControl
+            // targets a 50s/50s buffer — a heavy memory + IO appetite
+            // for high-bitrate local files on a 4GB phone — and its
+            // 2.5s/5s playback-start thresholds make IPTV/HLS feel
+            // sluggish. 15s floor / 45s ceiling is plenty for local
+            // files and streams here; start fast, recover fast.
+            .setLoadControl(
+                DefaultLoadControl.Builder()
+                    .setBufferDurationsMs(15_000, 45_000, 1_500, 3_000)
+                    .setPrioritizeTimeOverSizeThresholds(true)
+                    .build()
+            )
             .build()
         // Land seeks on the nearest sync frame instead of forcing the
         // extractor to resolve an exact position — precise seeks into
@@ -501,6 +517,36 @@ private fun PlayerScreen(
                 isStream = isStreamItem()
             )
         )
+        } catch (e: Exception) {
+        }
+    }
+
+    /**
+     * The polling loop's variant of saveProgress (v0.4.2): the values
+     * are captured on the main thread (player calls belong there) but
+     * the store writes — JSON serialize + file write — run on IO, so
+     * the periodic save never hitches playback UI. Pause/exit saves
+     * keep using the synchronous saveProgress() above, where the write
+     * must land before the screen goes away.
+     */
+    fun saveProgressAsync() {
+        try {
+            val p = player
+            val pos = p.currentPosition.coerceAtLeast(0)
+            val dur = if (p.duration > 0) p.duration else 0L
+            val k = key()
+            val entry = HistoryEntry(
+                key = k,
+                title = titles.getOrNull(index) ?: k,
+                subtitle = sublines.getOrNull(index) ?: "",
+                ts = System.currentTimeMillis(),
+                posMs = pos, durMs = dur,
+                isStream = isStreamItem()
+            )
+            scope.launch(Dispatchers.IO) {
+                store.setResume(k, pos, dur)
+                store.addHistory(entry)
+            }
         } catch (e: Exception) {
         }
     }
@@ -672,6 +718,14 @@ private fun PlayerScreen(
 
     DisposableEffect(player) {
         val listener = object : Player.Listener {
+            // Event-driven play state (v0.4.2): the polling loop below
+            // no longer has to spin fast just to keep the play/pause
+            // icon honest, so it can idle at 1s whenever the controls
+            // are not on screen.
+            override fun onIsPlayingChanged(playing: Boolean) {
+                isPlaying = playing
+            }
+
             override fun onPlaybackStateChanged(state: Int) {
                 if (state == Player.STATE_ENDED && autoplayNext && index < urls.size - 1) {
                     saveProgress()
@@ -710,7 +764,14 @@ private fun PlayerScreen(
         }
     }
 
-    // Position polling + periodic resume save.
+    // Position polling + periodic resume save. v0.4.2: the interval
+    // adapts — 250ms only while the controls are actually on screen
+    // (that's when the seekbar/time labels are composed and reading
+    // these states); 1s otherwise and in PiP, which is plenty for the
+    // resume-save bookkeeping. isPlaying itself is event-driven now
+    // (see the listener), so a slow tick never leaves a stale icon.
+    // The states this loop writes are read almost exclusively by the
+    // seekbar row, so recomposition stays scoped to that row.
     LaunchedEffect(player) {
         var lastSaved = -1L
         while (true) {
@@ -726,9 +787,9 @@ private fun PlayerScreen(
             }
             if (player.isPlaying && kotlin.math.abs(pos - lastSaved) > 5_000) {
                 lastSaved = pos
-                saveProgress()
+                saveProgressAsync()
             }
-            delay(250)
+            delay(if (controlsVisible && !inPip) 250 else 1_000)
         }
     }
 

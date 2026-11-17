@@ -46,6 +46,7 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Sort
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -113,13 +114,17 @@ class VideoActions(
     val playSingle: (url: String, title: String, subline: String) -> Unit
 )
 
-/** Async video thumbnail with crossfade — same feel as music covers. */
+/** Async video thumbnail with crossfade — same feel as music covers.
+ *  Loading is pipelined inside VideoThumbs (disk cache + a bounded,
+ *  cancellable extraction gate), so scrolling never queues an
+ *  extraction storm the way the old per-row IO launches did. */
 @Composable
 fun VideoThumb(path: String, modifier: Modifier = Modifier) {
+    val context = LocalContext.current
     var bmp by remember(path) { mutableStateOf(VideoThumbs.get(path)) }
     LaunchedEffect(path) {
         if (bmp == null) {
-            bmp = withContext(Dispatchers.IO) { VideoThumbs.load(path) }
+            bmp = VideoThumbs.load(context, path)
         }
     }
     Box(
@@ -162,7 +167,7 @@ private object LogoCache {
             val bytes = java.net.URL(url).openConnection().apply {
                 connectTimeout = 8000
                 readTimeout = 8000
-                setRequestProperty("User-Agent", "Music/0.4.1 (Myu Player)")
+                setRequestProperty("User-Agent", "Music/0.4.2 (Myu Player)")
             }.getInputStream().use { it.readBytes() }
             VideoThumbs.decodeSampled(bytes)
         } catch (e: Exception) {
@@ -322,6 +327,29 @@ fun VideoHome(
 
 // ---- Videos ---------------------------------------------------------------
 
+/**
+ * Resume positions as one snapshot map for list rendering (v0.4.2).
+ * v0.4.1 wrapped each LazyColumn in key(refreshKey) to pick up the
+ * player's writes: every ON_RESUME disposed the WHOLE list — scroll
+ * state, row compositions and every thumbnail effect restarted, which
+ * read as a stutter/hang on return. Now the map is re-read (off the
+ * main thread) when refreshKey bumps and rows simply look their value
+ * up; the list itself is never torn down, and only rows whose value
+ * actually changed recompose. The first read is synchronous so the
+ * lines are correct on the very first frame (the store file is tiny).
+ */
+@Composable
+private fun rememberResumeMap(
+    videoStore: VideoStore,
+    refreshKey: Int
+): Map<String, Long> {
+    var map by remember { mutableStateOf(videoStore.resumeMap()) }
+    LaunchedEffect(refreshKey) {
+        map = withContext(Dispatchers.IO) { videoStore.resumeMap() }
+    }
+    return map
+}
+
 @Composable
 private fun VideosTab(
     ui: VideoUiState,
@@ -415,23 +443,23 @@ private fun VideosTab(
             }
             return
         }
-        // Keyed on refreshKey (bumped every ON_RESUME): coming back
-        // from the player re-reads resume positions from the store,
-        // so the watched-progress line is current (fix #6).
-        key(refreshKey) {
-            LazyColumn(
-                Modifier.fillMaxSize(),
-                state = ui.videosList,
-                contentPadding = PaddingValues(bottom = 16.dp)
-            ) {
-                items(filtered, key = { it.path }) { video ->
-                    VideoRow(
-                        video = video,
-                        resumePos = videoStore.resumePos(video.path),
-                        videoStore = videoStore,
-                        onClick = { actions.playVideos(filtered, filtered.indexOf(video)) }
-                    )
-                }
+        // Resume lines come from a snapshot map refreshed on
+        // ON_RESUME (rememberResumeMap) — the list is NOT torn down
+        // and rebuilt the way the v0.4.1 key(refreshKey) wrap did.
+        val resumeMap = rememberResumeMap(videoStore, refreshKey)
+        LazyColumn(
+            Modifier.fillMaxSize(),
+            state = ui.videosList,
+            contentPadding = PaddingValues(bottom = 16.dp)
+        ) {
+            items(filtered, key = { it.path }) { video ->
+                VideoRow(
+                    video = video,
+                    resumePos = resumeMap[video.path] ?: 0L,
+                    resumeVersion = refreshKey,
+                    videoStore = videoStore,
+                    onClick = { actions.playVideos(filtered, filtered.indexOf(video)) }
+                )
             }
         }
     }
@@ -441,11 +469,17 @@ private fun VideosTab(
 private fun VideoRow(
     video: VideoFile,
     resumePos: Long,
+    resumeVersion: Int = 0,
     videoStore: VideoStore,
     onClick: () -> Unit
 ) {
     var menu by remember { mutableStateOf(false) }
     var playlistPicker by remember { mutableStateOf(false) }
+    // "Reset resume position" writes to the store, but the row renders
+    // from the parent's snapshot map — hide the line locally until the
+    // next map refresh (keyed on resumeVersion) takes over.
+    var resumeCleared by remember(video.path, resumeVersion) { mutableStateOf(false) }
+    val shownResume = if (resumeCleared) 0L else resumePos
     val context = LocalContext.current
     Row(
         Modifier
@@ -468,8 +502,8 @@ private fun VideoRow(
             // width, solid white for the watched fraction. Hidden for
             // unwatched videos and for finished ones (>= 95% counts
             // as finished; the store clears those bookmarks anyway).
-            if (resumePos > 0 && video.durationMs > 0) {
-                val frac = resumePos.toFloat() / video.durationMs
+            if (shownResume > 0 && video.durationMs > 0) {
+                val frac = shownResume.toFloat() / video.durationMs
                 if (frac < 0.95f) {
                     Box(
                         Modifier
@@ -500,16 +534,19 @@ private fun VideoRow(
                 video.title, color = Tokens.TextPrimary, fontSize = 15.sp,
                 fontWeight = FontWeight.Medium, maxLines = 2
             )
-            val bits = mutableListOf<String>()
-            if (video.folder.isNotBlank()) bits.add(video.folder)
-            if (video.durationMs > 0) bits.add(formatTime(video.durationMs))
-            if (video.width > 0) bits.add("${video.width}×${video.height}")
+            val subline = remember(video) {
+                val bits = mutableListOf<String>()
+                if (video.folder.isNotBlank()) bits.add(video.folder)
+                if (video.durationMs > 0) bits.add(formatTime(video.durationMs))
+                if (video.width > 0) bits.add("${video.width}×${video.height}")
+                bits.joinToString(" · ")
+            }
             Text(
-                bits.joinToString(" · "), color = Tokens.TextMuted, fontSize = 12.sp, maxLines = 1
+                subline, color = Tokens.TextMuted, fontSize = 12.sp, maxLines = 1
             )
-            if (resumePos > 0) {
+            if (shownResume > 0) {
                 Text(
-                    "Resume at ${formatTime(resumePos)}",
+                    "Resume at ${formatTime(shownResume)}",
                     color = Tokens.TextSecondary, fontSize = 12.sp
                 )
             }
@@ -527,12 +564,13 @@ private fun VideoRow(
                     text = { Text("Add to playlist") },
                     onClick = { menu = false; playlistPicker = true }
                 )
-                if (resumePos > 0) {
+                if (shownResume > 0) {
                     DropdownMenuItem(
                         text = { Text("Reset resume position") },
                         onClick = {
                             menu = false
                             videoStore.setResume(video.path, 0, 0)
+                            resumeCleared = true
                         }
                     )
                 }
@@ -651,16 +689,16 @@ private fun VideoFoldersTab(
                     Text("${inFolder.size} videos", color = Tokens.TextMuted, fontSize = 12.sp)
                 }
             }
-            key(refreshKey) {
-                LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 16.dp)) {
-                    items(inFolder, key = { it.path }) { video ->
-                        VideoRow(
-                            video = video,
-                            resumePos = videoStore.resumePos(video.path),
-                            videoStore = videoStore,
-                            onClick = { actions.playVideos(inFolder, inFolder.indexOf(video)) }
-                        )
-                    }
+            val resumeMap = rememberResumeMap(videoStore, refreshKey)
+            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 16.dp)) {
+                items(inFolder, key = { it.path }) { video ->
+                    VideoRow(
+                        video = video,
+                        resumePos = resumeMap[video.path] ?: 0L,
+                        resumeVersion = refreshKey,
+                        videoStore = videoStore,
+                        onClick = { actions.playVideos(inFolder, inFolder.indexOf(video)) }
+                    )
                 }
             }
         }
@@ -758,16 +796,16 @@ private fun VideoPlaylistsTab(
                     Text("No videos in this playlist yet.", color = Tokens.TextMuted, fontSize = 14.sp)
                 }
             } else {
-                key(refreshKey) {
-                    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 16.dp)) {
-                        items(items, key = { it.path }) { video ->
-                            VideoRow(
-                                video = video,
-                                resumePos = videoStore.resumePos(video.path),
-                                videoStore = videoStore,
-                                onClick = { actions.playVideos(items, items.indexOf(video)) }
-                            )
-                        }
+                val resumeMap = rememberResumeMap(videoStore, refreshKey)
+                LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 16.dp)) {
+                    items(items, key = { it.path }) { video ->
+                        VideoRow(
+                            video = video,
+                            resumePos = resumeMap[video.path] ?: 0L,
+                            resumeVersion = refreshKey,
+                            videoStore = videoStore,
+                            onClick = { actions.playVideos(items, items.indexOf(video)) }
+                        )
                     }
                 }
             }
@@ -878,20 +916,39 @@ private fun HistoryTab(
                 "${history.size} watched", color = Tokens.TextMuted, fontSize = 13.sp,
                 modifier = Modifier.weight(1f)
             )
-            if (history.isNotEmpty()) {
-                Box(
-                    Modifier
-                        .height(40.dp)
-                        .clip(CircleShape)
-                        .background(Tokens.SurfaceHighest)
-                        .clickableScale {
-                            videoStore.clearHistory()
-                            history = emptyList()
-                        }
-                        .padding(horizontal = 16.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text("Clear history", color = Tokens.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+            // "Hide all" (Grimm, v0.4.2): a first-class button in the
+            // tab itself — one tap hides EVERY history entry in one
+            // go (same store effect as clear-all: the list is empty
+            // afterwards). Always visible; dimmed when there's
+            // nothing to hide. Per-item remove stays in each row.
+            val hasHistory = history.isNotEmpty()
+            Box(
+                Modifier
+                    .height(42.dp)
+                    .clip(CircleShape)
+                    .background(Tokens.SurfaceHighest)
+                    .then(
+                        if (hasHistory) {
+                            Modifier.clickableScale {
+                                videoStore.clearHistory()
+                                history = emptyList()
+                            }
+                        } else Modifier
+                    )
+                    .padding(horizontal = 16.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        Icons.Filled.VisibilityOff, contentDescription = "Hide all history",
+                        tint = if (hasHistory) Tokens.TextPrimary else Tokens.TextMuted,
+                        modifier = Modifier.size(17.dp)
+                    )
+                    Spacer(Modifier.width(7.dp))
+                    Text(
+                        "Hide all", fontSize = 13.sp, fontWeight = FontWeight.Medium,
+                        color = if (hasHistory) Tokens.TextPrimary else Tokens.TextMuted
+                    )
                 }
             }
         }
@@ -1290,7 +1347,7 @@ private fun IptvTab(
                                     val text = java.net.URL(u).openConnection().apply {
                                         connectTimeout = 15000
                                         readTimeout = 30000
-                                        setRequestProperty("User-Agent", "Music/0.4.1 (Myu Player)")
+                                        setRequestProperty("User-Agent", "Music/0.4.2 (Myu Player)")
                                     }.getInputStream().bufferedReader().readText()
                                     M3u.parse(text)
                                 } catch (e: Exception) {
@@ -1331,7 +1388,7 @@ private fun fetchPlaylist(context: android.content.Context, pl: IptvPlaylist): L
             java.net.URL(pl.source).openConnection().apply {
                 connectTimeout = 15000
                 readTimeout = 30000
-                setRequestProperty("User-Agent", "Music/0.4.1 (Myu Player)")
+                setRequestProperty("User-Agent", "Music/0.4.2 (Myu Player)")
             }.getInputStream().bufferedReader().readText()
         }
         M3u.parse(text).ifEmpty { null }

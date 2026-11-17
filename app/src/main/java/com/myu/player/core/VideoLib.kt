@@ -6,6 +6,12 @@ import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.provider.MediaStore
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -156,10 +162,28 @@ object VideoLibrary {
     }
 }
 
-/** Sampled, bounded thumbnail cache — same OOM discipline as CoverCache. */
+/**
+ * Sampled, bounded thumbnail cache — same OOM discipline as CoverCache.
+ *
+ * v0.4.2 pipeline rework (the video list "stutters a bit" fix):
+ * MediaMetadataRetriever frame extraction is SLOW (100ms+ per file on
+ * a Snapdragon 6) and BLOCKING — a load started for a row that has
+ * since scrolled off-screen runs to completion anyway. The old code
+ * fired one load per row onto the unbounded Dispatchers.IO pool, so a
+ * fling through ~265 videos queued dozens of simultaneous extractions
+ * and the 32-entry memory LRU meant scrolling back re-extracted
+ * everything. Now:
+ *  - a DISK CACHE (cacheDir/vthumbs, keyed by path+mtime+size) makes
+ *    every repeat visit a fast JPEG decode instead of an extraction;
+ *  - extraction itself runs behind a 2-permit gate whose acquire is
+ *    cancellable — rows that leave composition while QUEUED never
+ *    start extracting at all, and at most 2 extractions run at once;
+ *  - the memory LRU stays in front for the visible window.
+ */
 object VideoThumbs {
     private const val MAX_PX = 320
     private const val MAX_ENTRIES = 32
+    private const val DISK_CAP_BYTES = 24L * 1024 * 1024
     private val lock = Any()
     private val cache = object : LinkedHashMap<String, Bitmap>(16, 0.75f, true) {
         override fun removeEldestEntry(
@@ -168,13 +192,49 @@ object VideoThumbs {
     }
     private val missing = ConcurrentHashMap<String, Boolean>()
 
+    // Bounds concurrent MMR extractions; acquire() is cancellable, so
+    // a queued load whose row left the screen is skipped, not run.
+    private val extractGate = Semaphore(2)
+
     fun get(path: String): Bitmap? = synchronized(lock) { cache[path] }
     fun isMissing(path: String): Boolean = missing.containsKey(path)
 
-    fun load(path: String): Bitmap? {
+    suspend fun load(context: Context, path: String): Bitmap? {
         get(path)?.let { return it }
         if (missing.containsKey(path)) return null
-        val bmp = try {
+        // Disk cache first — a ≤320px JPEG decode is ~10ms, cheap
+        // enough to run ungated even with many rows composing at once.
+        val fromDisk = withContext(Dispatchers.IO) {
+            diskRead(context, path)
+        }
+        if (fromDisk != null) {
+            synchronized(lock) { cache[path] = fromDisk }
+            return fromDisk
+        }
+        if (missing.containsKey(path)) return null
+        return extractGate.withPermit {
+            // A twin load for this path may have landed while queued.
+            get(path)?.let { return@withPermit it }
+            if (missing.containsKey(path)) return@withPermit null
+            // Row left composition while waiting for a permit: skip.
+            if (!currentCoroutineContext().isActive) return@withPermit null
+            val bmp = withContext(Dispatchers.IO) {
+                extractFrame(path)
+            }
+            if (bmp != null) {
+                synchronized(lock) { cache[path] = bmp }
+                withContext(Dispatchers.IO) {
+                    diskWrite(context, path, bmp)
+                }
+            } else {
+                missing[path] = true
+            }
+            bmp
+        }
+    }
+
+    private fun extractFrame(path: String): Bitmap? {
+        return try {
             val mmr = MediaMetadataRetriever()
             try {
                 mmr.setDataSource(path)
@@ -187,12 +247,63 @@ object VideoThumbs {
         } catch (e: Exception) {
             null
         }
-        if (bmp != null) {
-            synchronized(lock) { cache[path] = bmp }
-        } else {
-            missing[path] = true
+    }
+
+    // ---- Disk cache (cacheDir/vthumbs) --------------------------------
+    // Keyed by path + mtime + size, so a replaced file re-extracts.
+
+    private fun diskFile(context: Context, path: String): File? {
+        val f = File(path)
+        if (!f.exists()) return null
+        val raw = "$path|${f.lastModified()}|${f.length()}"
+        val digest = try {
+            java.security.MessageDigest.getInstance("MD5").digest(raw.toByteArray())
+                .joinToString("") { "%02x".format(it) }
+        } catch (e: Exception) {
+            return null
         }
-        return bmp
+        val dir = File(context.cacheDir, "vthumbs")
+        return File(dir, "$digest.jpg")
+    }
+
+    private fun diskRead(context: Context, path: String): Bitmap? {
+        val df = diskFile(context, path) ?: return null
+        if (!df.exists()) return null
+        return try {
+            BitmapFactory.decodeFile(df.path)
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    private fun diskWrite(context: Context, path: String, bmp: Bitmap) {
+        try {
+            val df = diskFile(context, path) ?: return
+            df.parentFile?.mkdirs()
+            val tmp = File(df.parentFile, df.name + ".tmp")
+            java.io.FileOutputStream(tmp).use { out ->
+                bmp.compress(Bitmap.CompressFormat.JPEG, 80, out)
+            }
+            tmp.renameTo(df)
+            pruneDisk(df.parentFile!!)
+        } catch (e: Exception) {
+            // cache is best-effort — a failed write just means the
+            // next visit extracts again
+        }
+    }
+
+    private fun pruneDisk(dir: File) {
+        try {
+            val files = dir.listFiles() ?: return
+            var total = files.sumOf { it.length() }
+            if (total <= DISK_CAP_BYTES) return
+            for (f in files.sortedBy { it.lastModified() }) {
+                if (total <= DISK_CAP_BYTES) break
+                total -= f.length()
+                f.delete()
+            }
+        } catch (e: Exception) {
+        }
     }
 
     private fun scaleDown(src: Bitmap): Bitmap {
@@ -312,6 +423,22 @@ class VideoStore(context: Context) {
             refresh()
             root.remove("resume")
             save()
+        }
+    }
+
+    /** Every resume position at once — lists render from this snapshot
+     *  instead of a per-row store read during composition. */
+    fun resumeMap(): Map<String, Long> {
+        synchronized(LOCK) {
+            refresh()
+            val o = root.optJSONObject("resume") ?: return emptyMap()
+            val out = HashMap<String, Long>()
+            val keys = o.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                out[k] = o.optLong(k, 0L)
+            }
+            return out
         }
     }
 
