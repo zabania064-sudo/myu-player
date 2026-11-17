@@ -350,6 +350,7 @@ class PlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
                 MusicWidget.refresh(this)
             }
             ACTION_SET_OUTPUT -> setOutput(intent.getIntExtra(EXTRA_DEVICE_ID, -1))
+            ACTION_STOP -> stopPlayback()
             ACTION_TOGGLE -> if (PlayerState.isPlaying) pause() else play()
             ACTION_NEXT -> next()
             ACTION_PREV -> prev()
@@ -793,6 +794,7 @@ class PlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
         const val CHANNEL = "playback"
         const val NOTIF_ID = 42
         const val ACTION_PLAY_QUEUE = "com.myu.player.PLAY_QUEUE"
+        const val ACTION_STOP = "com.myu.player.STOP"
         const val ACTION_TOGGLE = "com.myu.player.TOGGLE"
         const val ACTION_NEXT = "com.myu.player.NEXT"
         const val ACTION_PREV = "com.myu.player.PREV"

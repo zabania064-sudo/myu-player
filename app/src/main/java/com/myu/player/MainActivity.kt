@@ -14,7 +14,9 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
+import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
@@ -34,6 +36,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Album
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.Person
@@ -68,7 +71,10 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.myu.player.core.IptvStore
 import com.myu.player.core.Library
+import com.myu.player.core.VideoLibrary
+import com.myu.player.core.VideoStore
 import com.myu.player.core.MusicWidget
 import com.myu.player.core.PlaybackService
 import com.myu.player.core.PlayerState
@@ -89,6 +95,10 @@ import com.myu.player.ui.SettingsScreen
 import com.myu.player.ui.TracksTab
 import com.myu.player.ui.UpNextActions
 import com.myu.player.ui.UpNextScreen
+import com.myu.player.ui.VideoActions
+import com.myu.player.ui.VideoHome
+import com.myu.player.ui.VideoSettingsScreen
+import com.myu.player.ui.VideoUiState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -155,6 +165,9 @@ fun MusicApp() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val store = remember { PlaylistStore(context) }
+    val appPrefs = remember {
+        context.getSharedPreferences("app", android.content.Context.MODE_PRIVATE)
+    }
     var screen by remember { mutableStateOf<Screen>(Screen.LibraryScreen) }
     // Item 9: Settings and the Fixer return to wherever they were opened
     // from (Library or Now Playing), for both taps and the back gesture.
@@ -167,7 +180,9 @@ fun MusicApp() {
     // (MusicApp is never disposed) so list positions survive the Now
     // Playing round-trip and tab switches — both used to reset every
     // list to the top because the state lived in disposed screens.
-    val libraryUi = remember { LibraryUiState() }
+    val libraryUi = remember {
+        LibraryUiState().also { it.tab = appPrefs.getInt("music_tab", 0) }
+    }
 
     fun rescan() {
         scope.launch {
@@ -200,12 +215,125 @@ fun MusicApp() {
             }
         }
         if (granted) rescan() else permLauncher.launch(audioPermission)
+        // Video mode needs its own media permission on API 33+.
+        val videoPermission = if (Build.VERSION.SDK_INT >= 33) {
+            Manifest.permission.READ_MEDIA_VIDEO
+        } else {
+            Manifest.permission.READ_EXTERNAL_STORAGE
+        }
+        if (ContextCompat.checkSelfPermission(context, videoPermission) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            try {
+                permLauncher.launch(videoPermission)
+            } catch (e: Exception) {
+            }
+        }
     }
 
     fun sendService(action: String, extras: (Intent) -> Unit = {}) {
         val intent = Intent(context, PlaybackService::class.java).setAction(action)
         extras(intent)
         ContextCompat.startForegroundService(context, intent)
+    }
+
+    // ---- App mode: music / video -------------------------------------------
+    // The mode switch flips the whole app. Entering video mode STOPS the
+    // music (the service's existing stop path) and AUTOSCANS the video
+    // library (MediaStore.Video re-query + prune), so new and deleted
+    // videos show up with no manual refresh — the same auto-refresh
+    // behaviour the music library has on resume. Mode and the last
+    // section in each mode persist across process restarts.
+    var mode by remember { mutableStateOf(appPrefs.getString("mode", "music") ?: "music") }
+    val videoUi = remember {
+        VideoUiState().also { it.tab = appPrefs.getInt("video_tab", 0) }
+    }
+    var videoScanVersion by remember { mutableStateOf(0) }
+    var videoScanned by remember { mutableStateOf(false) }
+    var videoScreen by remember { mutableStateOf("home") }
+    val videoStore = remember { VideoStore(context) }
+    val iptvStore = remember { IptvStore(context) }
+
+    fun rescanVideos() {
+        scope.launch {
+            withContext(Dispatchers.IO) { VideoLibrary.scan(context) }
+            videoScanned = true
+            videoScanVersion++
+        }
+    }
+
+    fun switchMode(next: String) {
+        if (next == mode) return
+        if (next == "video") {
+            if (PlayerState.current != null) {
+                sendService(PlaybackService.ACTION_STOP)
+            }
+            rescanVideos()
+        }
+        mode = next
+        appPrefs.edit().putString("mode", next).apply()
+    }
+
+    LaunchedEffect(videoUi.tab) {
+        appPrefs.edit().putInt("video_tab", videoUi.tab).apply()
+    }
+    LaunchedEffect(libraryUi.tab) {
+        appPrefs.edit().putInt("music_tab", libraryUi.tab).apply()
+    }
+
+    // Cold start restored into video mode: run the autoscan once.
+    LaunchedEffect(Unit) {
+        if (mode == "video") rescanVideos()
+    }
+
+    val videoActions = remember {
+        VideoActions(
+            playVideos = { list, index ->
+                context.startActivity(
+                    VideoPlayerActivity.intent(
+                        context,
+                        urls = list.map { it.path },
+                        titles = list.map { it.title },
+                        sublines = list.map { it.folder },
+                        index = index
+                    )
+                )
+            },
+            playChannels = { list, index ->
+                context.startActivity(
+                    VideoPlayerActivity.intent(
+                        context,
+                        urls = list.map { it.url },
+                        titles = list.map { it.name },
+                        sublines = list.map { it.group },
+                        index = index
+                    )
+                )
+            },
+            playNetwork = { url, title, headers, ua, subUrl, subLabel ->
+                context.startActivity(
+                    VideoPlayerActivity.intent(
+                        context,
+                        urls = listOf(url),
+                        titles = listOf(title),
+                        headers = headers,
+                        userAgent = ua,
+                        subUrl = subUrl,
+                        subLabel = subLabel
+                    )
+                )
+            },
+            playSingle = { url, title, subline ->
+                context.startActivity(
+                    VideoPlayerActivity.intent(
+                        context,
+                        urls = listOf(url),
+                        titles = listOf(title),
+                        sublines = listOf(subline)
+                    )
+                )
+            }
+        )
     }
 
     // --- Resume sweep -------------------------------------------------------
@@ -419,6 +547,35 @@ fun MusicApp() {
             .fillMaxSize()
             .background(Color.Black)
     ) {
+        // Mode transition: flipping music <-> video slides/fades as one
+        // motion — no jarring cut (Grimm's polish mandate).
+        AnimatedContent(
+            targetState = mode,
+            transitionSpec = {
+                (slideInHorizontally(tween(260)) { it / 3 } + fadeIn(tween(260))) togetherWith
+                    (slideOutHorizontally(tween(200)) { -it / 4 } + fadeOut(tween(200)))
+            },
+            label = "modeTransition"
+        ) { m ->
+        if (m == "video") {
+            if (videoScreen == "settings") {
+                VideoSettingsScreen(
+                    onBack = { videoScreen = "home" },
+                    onRescan = { rescanVideos() }
+                )
+            } else {
+                VideoHome(
+                    ui = videoUi,
+                    actions = videoActions,
+                    videoStore = videoStore,
+                    iptvStore = iptvStore,
+                    scanVersion = videoScanVersion,
+                    scanned = videoScanned,
+                    onSwitchToMusic = { switchMode("music") },
+                    onOpenSettings = { videoScreen = "settings" }
+                )
+            }
+        } else {
         // Screen transitions: Now Playing rises from the bottom (the
         // mini-player "expands" into it), everything else crossfades.
         AnimatedContent(
@@ -478,6 +635,20 @@ fun MusicApp() {
                                 color = Color(0xFF7A7A85), fontSize = 12.sp
                             )
                         }
+                        Box(
+                            Modifier
+                                .size(42.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xFF1F1F26))
+                                .clickable { switchMode("video") },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                Icons.Filled.Movie, contentDescription = "Switch to video",
+                                tint = Color.White, modifier = Modifier.size(21.dp)
+                            )
+                        }
+                        Spacer(Modifier.width(10.dp))
                         Box(
                             Modifier
                                 .size(42.dp)
@@ -572,6 +743,8 @@ fun MusicApp() {
                     }
                 }
             }
+        }
+        }
         }
         }
     }
