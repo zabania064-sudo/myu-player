@@ -19,7 +19,7 @@ KOTLINC="$HOME/workspace/kotlinc-2.2.21/bin/kotlinc"
 STDLIB="$HOME/workspace/kotlinc-2.2.21/lib/kotlin-stdlib.jar"
 COMPOSE_PLUGIN="$HOME/workspace/kotlinc-2.2.21/lib/compose-compiler-plugin.jar"
 # Gradle would force one version per module; these stale duplicates must not be dexed twice.
-EXCLUDE_RE='^(kotlin-stdlib-1|kotlin-stdlib-common|kotlin-stdlib-jdk|kotlin-compose-compiler-plugin|lifecycle-viewmodel-ktx-2\.6|lifecycle-common-java8|collection-ktx-1\.2)'
+EXCLUDE_RE='^(listenablefuture-1\.0|kotlin-stdlib-1|kotlin-stdlib-common|kotlin-stdlib-jdk|kotlin-compose-compiler-plugin|lifecycle-viewmodel-ktx-2\.6|lifecycle-common-java8|collection-ktx-1\.2)'
 
 rm -rf "$W"
 mkdir -p "$W"/{aars,classes,res-compiled,gen,dex}
@@ -60,7 +60,7 @@ cp "$PROJ/AndroidManifest.xml" "$W/AndroidManifest.xml"  # player manifest carri
 grep package "$W/AndroidManifest.xml" | head -1
 "$BT/aapt2" link -o "$W/base.apk" -I "$AJAR" --manifest "$W/AndroidManifest.xml" \
   --java "$W/gen" --extra-packages "$PKGS" \
-  --min-sdk-version 29 --target-sdk-version 35 --version-code 6 --version-name 0.3.3 \
+  --min-sdk-version 29 --target-sdk-version 35 --version-code 16 --version-name 0.4.3 \
   --output-text-symbols "$W/symbols.txt" \
   "$W"/res-compiled/*.zip || exit 1
 echo "base.apk: $(du -h "$W/base.apk" | cut -f1); R files: $(find "$W/gen" -name 'R.java' | wc -l)"
@@ -98,7 +98,7 @@ for j in "$W"/aars/*/classes.jar "$LIBS"/*.jar; do
   DEXIN="$DEXIN $j"
 done
 DEXIN="$DEXIN $STDLIB"
-java -Xmx700m -XX:+UseSerialGC -cp "$BT/lib/d8.jar" com.android.tools.r8.D8 \
+java -Xmx1800m -XX:+UseParallelGC -cp "$BT/lib/d8.jar" com.android.tools.r8.D8 \
   --min-api 29 --lib "$AJAR" --output "$W/dex" $DEXIN 2>&1 | grep -vE "^Warning in" | head -25
 DEXCOUNT=$(ls "$W/dex"/*.dex 2>/dev/null | wc -l)
 echo "dex files: $DEXCOUNT"

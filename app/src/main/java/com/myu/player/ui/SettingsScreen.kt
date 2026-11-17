@@ -107,7 +107,7 @@ fun SettingsScreen(onBack: () -> Unit, onRescan: () -> Unit) {
             Spacer(Modifier.width(12.dp))
             Text("Settings", color = Tokens.TextPrimary, fontSize = 26.sp, fontWeight = FontWeight.Bold)
         }
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(12.dp))
 
         SectionCard(Icons.Filled.Timer, "Sleep timer") {
             // Item 5: equal-weight chips, fixed height, labels never wrap.
@@ -120,7 +120,7 @@ fun SettingsScreen(onBack: () -> Unit, onRescan: () -> Unit) {
                     Box(
                         Modifier
                             .weight(1f)
-                            .height(40.dp)
+                            .height(Tokens.ButtonHeight)
                             .clip(CircleShape)
                             .background(if (selected) Tokens.TextPrimary else Tokens.SurfaceHighest)
                             .clickable {
@@ -178,7 +178,7 @@ fun SettingsScreen(onBack: () -> Unit, onRescan: () -> Unit) {
                 "Now Playing cover style",
                 color = Tokens.TextSecondary, fontSize = 14.sp
             )
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(12.dp))
             Row(
                 Modifier.fillMaxWidth(),
                 horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp)
@@ -188,7 +188,7 @@ fun SettingsScreen(onBack: () -> Unit, onRescan: () -> Unit) {
                     Box(
                         Modifier
                             .weight(1f)
-                            .height(40.dp)
+                            .height(Tokens.ButtonHeight)
                             .clip(CircleShape)
                             .background(if (selected) Tokens.TextPrimary else Tokens.SurfaceHighest)
                             .clickable {
@@ -247,7 +247,7 @@ fun SettingsScreen(onBack: () -> Unit, onRescan: () -> Unit) {
                         "Grant the exemption so background playback survives.",
                     color = Tokens.TextSecondary, fontSize = 13.sp
                 )
-                Spacer(Modifier.height(10.dp))
+                Spacer(Modifier.height(12.dp))
                 OutlinedButton(
                     onClick = {
                         try {
@@ -294,7 +294,7 @@ fun SettingsScreen(onBack: () -> Unit, onRescan: () -> Unit) {
                         modifier = Modifier.padding(top = 4.dp)
                     )
                 }
-                Spacer(Modifier.width(10.dp))
+                Spacer(Modifier.width(12.dp))
                 Switch(checked = showLyrics, onCheckedChange = {
                     showLyrics = it
                     widgetPrefs.edit().putBoolean("show_lyrics", it).apply()
@@ -305,7 +305,7 @@ fun SettingsScreen(onBack: () -> Unit, onRescan: () -> Unit) {
 
         SectionCard(Icons.Filled.LibraryMusic, "Library") {
             Text("${Library.tracks.size} tracks indexed", color = Tokens.TextSecondary, fontSize = 14.sp)
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(12.dp))
             OutlinedButton(onClick = onRescan, modifier = Modifier.fillMaxWidth()) {
                 Text("Rescan folders")
             }
@@ -329,10 +329,10 @@ fun SettingsScreen(onBack: () -> Unit, onRescan: () -> Unit) {
                 Text(
                     "Their files were never deleted — restoring brings them back into the library.",
                     color = Tokens.TextMuted, fontSize = 12.sp,
-                    modifier = Modifier.padding(top = 6.dp)
+                    modifier = Modifier.padding(top = 8.dp)
                 )
             }
-            Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.height(16.dp))
             Text("Scan scope", color = Tokens.TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
             Spacer(Modifier.height(8.dp))
             val libPrefs = remember {
@@ -372,7 +372,7 @@ fun SettingsScreen(onBack: () -> Unit, onRescan: () -> Unit) {
                                 libPrefs.edit().putString("folder_mode", mode).apply()
                                 onRescan()
                             }
-                            .padding(horizontal = 16.dp, vertical = 9.dp)
+                            .padding(horizontal = 16.dp, vertical = 8.dp)
                     ) {
                         Text(
                             label,
@@ -383,7 +383,7 @@ fun SettingsScreen(onBack: () -> Unit, onRescan: () -> Unit) {
                 }
             }
             if (folderMode == "folder") {
-                Spacer(Modifier.height(10.dp))
+                Spacer(Modifier.height(12.dp))
                 Text(
                     if (folderPath.isBlank()) "No folder chosen yet — the whole storage is still shown."
                     else "Only: $folderPath",
@@ -396,7 +396,7 @@ fun SettingsScreen(onBack: () -> Unit, onRescan: () -> Unit) {
                 Text(
                     "Works for internal storage and the SD card.",
                     color = Tokens.TextMuted, fontSize = 12.sp,
-                    modifier = Modifier.padding(top = 6.dp)
+                    modifier = Modifier.padding(top = 8.dp)
                 )
             }
             Spacer(Modifier.height(12.dp))
@@ -423,7 +423,7 @@ fun SettingsScreen(onBack: () -> Unit, onRescan: () -> Unit) {
             } else {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Filled.Folder, contentDescription = null, tint = Tokens.TextMuted, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
+                    Spacer(Modifier.width(8.dp))
                     Text("All-files access granted — the fixer can write anywhere.", color = Tokens.TextMuted, fontSize = 13.sp)
                 }
             }
@@ -431,15 +431,15 @@ fun SettingsScreen(onBack: () -> Unit, onRescan: () -> Unit) {
 
         SectionCard(Icons.Filled.CloudUpload, "Google Drive backup") {
             Text(
-                "Pick a folder (a Drive folder works) once; “Back up now” copies every song that isn't already there. Manual on purpose.",
+                "Pick a folder (a Drive folder works) once; “Back up now” copies every song that isn't already there. “App data” saves one small file with both modes' playlists, favorites, IPTV lists, resume positions and settings — restore brings them all back. Manual on purpose.",
                 color = Tokens.TextMuted, fontSize = 13.sp
             )
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(12.dp))
             Row {
                 OutlinedButton(onClick = { pickTree.launch(null) }, modifier = Modifier.weight(1f)) {
                     Text("Choose folder")
                 }
-                Spacer(Modifier.width(10.dp))
+                Spacer(Modifier.width(12.dp))
                 OutlinedButton(
                     onClick = {
                         if (Backup.savedTree(context) == null) {
@@ -463,6 +463,55 @@ fun SettingsScreen(onBack: () -> Unit, onRescan: () -> Unit) {
                     modifier = Modifier.weight(1f)
                 ) { Text("Back up now") }
             }
+            Spacer(Modifier.height(12.dp))
+            Row {
+                OutlinedButton(
+                    onClick = {
+                        if (Backup.savedTree(context) == null) {
+                            backupStatus = "Choose a backup folder first."
+                        } else {
+                            backupStatus = "Saving app data…"
+                            scope.launch {
+                                val ok = withContext(Dispatchers.IO) { Backup.writeDataBackup(context) }
+                                backupStatus = if (ok) {
+                                    "App data saved to the backup folder."
+                                } else {
+                                    "Couldn't save app data — check the backup folder."
+                                }
+                            }
+                        }
+                    },
+                    modifier = Modifier.weight(1f)
+                ) { Text("Back up app data") }
+                Spacer(Modifier.width(12.dp))
+                OutlinedButton(
+                    onClick = {
+                        if (Backup.savedTree(context) == null) {
+                            backupStatus = "Choose a backup folder first."
+                        } else {
+                            backupStatus = "Restoring app data…"
+                            scope.launch {
+                                val outcome = withContext(Dispatchers.IO) {
+                                    val json = Backup.readDataBackup(context)
+                                    when {
+                                        json == null -> "No app-data backup found in that folder."
+                                        else -> Backup.restoreData(context, json)
+                                    }
+                                }
+                                if (outcome == null) {
+                                    backupStatus = "App data restored."
+                                    // Rebuild the UI so every screen
+                                    // re-reads the restored stores/prefs.
+                                    (context as? android.app.Activity)?.recreate()
+                                } else {
+                                    backupStatus = outcome
+                                }
+                            }
+                        }
+                    },
+                    modifier = Modifier.weight(1f)
+                ) { Text("Restore app data") }
+            }
             if (backupStatus.isNotEmpty()) {
                 Text(backupStatus, color = Tokens.TextSecondary, fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp))
             }
@@ -485,7 +534,7 @@ private fun SectionCard(icon: ImageVector, title: String, content: @Composable (
     Column(
         Modifier
             .fillMaxWidth()
-            .padding(vertical = 6.dp)
+            .padding(vertical = 8.dp)
             .clip(Tokens.CardShape)
             .background(Tokens.Surface)
             .padding(16.dp)
@@ -500,7 +549,7 @@ private fun SectionCard(icon: ImageVector, title: String, content: @Composable (
             ) {
                 Icon(icon, contentDescription = null, tint = Tokens.TextPrimary, modifier = Modifier.size(18.dp))
             }
-            Spacer(Modifier.width(10.dp))
+            Spacer(Modifier.width(12.dp))
             Text(title, color = Tokens.TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
         }
         Spacer(Modifier.height(12.dp))
@@ -576,7 +625,7 @@ private fun EqualizerPanel(sessionId: Int) {
                 )
             }
         }
-        Spacer(Modifier.height(6.dp))
+        Spacer(Modifier.height(8.dp))
         Row(
             Modifier
                 .fillMaxWidth()
@@ -587,7 +636,7 @@ private fun EqualizerPanel(sessionId: Int) {
             presets.take(6).forEachIndexed { i, name ->
                 Box(
                     Modifier
-                        .height(32.dp)
+                        .height(Tokens.ChipHeight)
                         .clip(CircleShape)
                         .background(Tokens.SurfaceHighest)
                         .clickable {

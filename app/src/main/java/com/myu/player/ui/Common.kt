@@ -3,9 +3,8 @@ package com.myu.player.ui
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import androidx.compose.animation.Crossfade
-import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -61,8 +60,41 @@ object Tokens {
     val TextSecondary = Color(0xFFB8B8C0)
     val TextMuted = Color(0xFF7A7A85)
     val Danger = Color(0xFFE06565)
-    val CardShape = RoundedCornerShape(16.dp)
+
+    // -- Spacing scale (v0.4.3 polish): every padding, spacer and gap
+    // in the app is one of these steps — 4 / 8 / 12 / 16 / 24. The
+    // off-scale literals (6, 10, 14, 18, 20…) that made screens feel
+    // uneven are gone.
+    val SpaceXs = 4.dp
+    val SpaceSm = 8.dp
+    val SpaceMd = 12.dp
+    val SpaceLg = 16.dp
+    val SpaceXl = 24.dp
+
+    /** Horizontal inset for screen-level content. */
+    val ScreenPadding = SpaceLg
+
+    // -- Corner-radius language: chip 8, thumbnail 12, card 16, sheet 24.
+    val ChipShape = RoundedCornerShape(8.dp)
     val ThumbShape = RoundedCornerShape(12.dp)
+    val CardShape = RoundedCornerShape(16.dp)
+    val SheetShape = RoundedCornerShape(24.dp)
+
+    // -- Touch targets: primary controls 48dp, compact inline chips 40dp.
+    val TouchTarget = 48.dp
+    val ButtonHeight = 48.dp
+    val ChipHeight = 40.dp
+
+    // -- Icon sizes: small 18, standard 22, large 28.
+    val IconSm = 18.dp
+    val IconMd = 22.dp
+    val IconLg = 28.dp
+
+    // -- Motion: one language. Cheap alpha/scale only — press feedback
+    // 150 ms, content transitions 200 ms, a single easing curve.
+    const val AnimFastMs = 150
+    const val AnimMedMs = 200
+    val Easing = FastOutSlowInEasing
 }
 
 object CoverCache {
@@ -123,8 +155,10 @@ object CoverCache {
 
 /**
  * A clickable with gentle press feedback: the control scales down a
- * touch while pressed and springs back on release. No ripple — the
+ * touch while pressed and eases back on release. No ripple — the
  * scale IS the feedback, which suits the filled-circle controls.
+ * Uses the shared motion language (Tokens.AnimFastMs + Tokens.Easing)
+ * so every press in the app feels the same.
  */
 @Composable
 fun Modifier.clickableScale(onClick: () -> Unit): Modifier {
@@ -132,10 +166,7 @@ fun Modifier.clickableScale(onClick: () -> Unit): Modifier {
     val pressed by interaction.collectIsPressedAsState()
     val scale by animateFloatAsState(
         targetValue = if (pressed) 0.92f else 1f,
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioMediumBouncy,
-            stiffness = Spring.StiffnessMedium
-        ),
+        animationSpec = tween(Tokens.AnimFastMs, easing = Tokens.Easing),
         label = "pressScale"
     )
     return this
@@ -162,7 +193,7 @@ fun CoverImage(
         Box(modifier.size(size)) {
             Crossfade(
                 targetState = displayed,
-                animationSpec = tween(280),
+                animationSpec = tween(Tokens.AnimMedMs, easing = Tokens.Easing),
                 label = "coverCrossfade"
             ) { bmp ->
                 if (bmp != null) {
@@ -229,7 +260,7 @@ fun CircleIconButton(
 ) {
     Box(
         modifier
-            .size(48.dp)
+            .size(Tokens.TouchTarget)
             .clip(CircleShape)
             .background(Tokens.SurfaceHighest)
             .clickableScale { onClick() },
@@ -237,7 +268,7 @@ fun CircleIconButton(
     ) {
         Icon(
             icon, contentDescription = contentDescription,
-            tint = Tokens.TextPrimary, modifier = Modifier.size(22.dp)
+            tint = Tokens.TextPrimary, modifier = Modifier.size(Tokens.IconMd)
         )
     }
 }

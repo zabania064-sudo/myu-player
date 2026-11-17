@@ -170,7 +170,7 @@ fun FixerScreen(track: Track, onBack: () -> Unit, onSaved: () -> Unit) {
                 Text(track.fileName, color = Tokens.TextMuted, fontSize = 12.sp)
             }
         }
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(12.dp))
 
         FixerCard("Details") {
             TagField("Title", title) { title = it }
@@ -180,7 +180,7 @@ fun FixerScreen(track: Track, onBack: () -> Unit, onSaved: () -> Unit) {
             TagField("Composer", composer) { composer = it }
             Row {
                 Box(Modifier.weight(1f)) { TagField("Year", year) { year = it } }
-                Spacer(Modifier.width(10.dp))
+                Spacer(Modifier.width(12.dp))
                 Box(Modifier.weight(1f)) { TagField("Track #", trackNo) { trackNo = it } }
             }
             TagField("Genre", genre) { genre = it }
@@ -222,7 +222,7 @@ fun FixerScreen(track: Track, onBack: () -> Unit, onSaved: () -> Unit) {
                     ) {
                         Text(
                             if (removeCover) "Removed" else "No cover",
-                            color = Tokens.TextMuted, modifier = Modifier.padding(10.dp), fontSize = 12.sp
+                            color = Tokens.TextMuted, modifier = Modifier.padding(12.dp), fontSize = 12.sp
                         )
                     }
                 }
@@ -282,7 +282,7 @@ fun FixerScreen(track: Track, onBack: () -> Unit, onSaved: () -> Unit) {
                     Row(
                         Modifier
                             .fillMaxWidth()
-                            .padding(vertical = 6.dp)
+                            .padding(vertical = 8.dp)
                     ) {
                         Column(Modifier.weight(1f)) {
                             Text(lyricsLabel(entry), color = Tokens.TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
@@ -298,7 +298,7 @@ fun FixerScreen(track: Track, onBack: () -> Unit, onSaved: () -> Unit) {
                     }
                 }
             }
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(12.dp))
             Row {
                 OutlinedButton(onClick = { adding = true }, modifier = Modifier.weight(1f)) {
                     Text("Add manually", softWrap = false)
@@ -326,13 +326,13 @@ fun FixerScreen(track: Track, onBack: () -> Unit, onSaved: () -> Unit) {
             }
         }
 
-        Spacer(Modifier.height(20.dp))
+        Spacer(Modifier.height(24.dp))
         Button(
             onClick = { save() },
             colors = ButtonDefaults.buttonColors(containerColor = Tokens.TextPrimary, contentColor = Tokens.Bg),
             modifier = Modifier
                 .fillMaxWidth()
-                .height(52.dp)
+                .height(Tokens.ButtonHeight)
         ) { Text("Save into the file", fontSize = 16.sp, fontWeight = FontWeight.SemiBold) }
         if (busy.isNotEmpty()) {
             Text(busy, color = Tokens.TextMuted, fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp))
@@ -370,13 +370,13 @@ private fun FixerCard(title: String, content: @Composable () -> Unit) {
     Column(
         Modifier
             .fillMaxWidth()
-            .padding(vertical = 6.dp)
+            .padding(vertical = 8.dp)
             .clip(Tokens.CardShape)
             .background(Tokens.Surface)
             .padding(16.dp)
     ) {
         Text(title, color = Tokens.TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(12.dp))
         content()
     }
 }

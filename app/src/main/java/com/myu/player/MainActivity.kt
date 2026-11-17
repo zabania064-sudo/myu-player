@@ -74,6 +74,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.myu.player.core.IptvStore
 import com.myu.player.core.Library
 import com.myu.player.core.VideoLibrary
+import com.myu.player.core.VideoPlayQueue
 import com.myu.player.core.VideoStore
 import com.myu.player.core.MusicWidget
 import com.myu.player.core.PlaybackService
@@ -90,6 +91,7 @@ import com.myu.player.ui.LibraryActions
 import com.myu.player.ui.LibraryUiState
 import com.myu.player.ui.NowPlayingActions
 import com.myu.player.ui.NowPlayingScreen
+import com.myu.player.ui.Tokens
 import com.myu.player.ui.PlaylistsTab
 import com.myu.player.ui.SettingsScreen
 import com.myu.player.ui.TracksTab
@@ -289,25 +291,26 @@ fun MusicApp() {
     val videoActions = remember {
         VideoActions(
             playVideos = { list, index ->
+                // Queue travels in memory (VideoPlayQueue); the Intent
+                // carries only the start index. Parceling the whole
+                // list into extras crashed on big lists (Binder limit).
+                VideoPlayQueue.set(
+                    urls = list.map { it.path },
+                    titles = list.map { it.title },
+                    sublines = list.map { it.folder }
+                )
                 context.startActivity(
-                    VideoPlayerActivity.intent(
-                        context,
-                        urls = list.map { it.path },
-                        titles = list.map { it.title },
-                        sublines = list.map { it.folder },
-                        index = index
-                    )
+                    VideoPlayerActivity.intentFromQueue(context, index)
                 )
             },
             playChannels = { list, index ->
+                VideoPlayQueue.set(
+                    urls = list.map { it.url },
+                    titles = list.map { it.name },
+                    sublines = list.map { it.group }
+                )
                 context.startActivity(
-                    VideoPlayerActivity.intent(
-                        context,
-                        urls = list.map { it.url },
-                        titles = list.map { it.name },
-                        sublines = list.map { it.group },
-                        index = index
-                    )
+                    VideoPlayerActivity.intentFromQueue(context, index)
                 )
             },
             playNetwork = { url, title, headers, ua, subUrl, subLabel ->
@@ -552,8 +555,8 @@ fun MusicApp() {
         AnimatedContent(
             targetState = mode,
             transitionSpec = {
-                (slideInHorizontally(tween(260)) { it / 3 } + fadeIn(tween(260))) togetherWith
-                    (slideOutHorizontally(tween(200)) { -it / 4 } + fadeOut(tween(200)))
+                (slideInHorizontally(tween(Tokens.AnimMedMs)) { it / 3 } + fadeIn(tween(Tokens.AnimMedMs))) togetherWith
+                    (slideOutHorizontally(tween(Tokens.AnimMedMs)) { -it / 4 } + fadeOut(tween(Tokens.AnimMedMs)))
             },
             label = "modeTransition"
         ) { m ->
@@ -587,12 +590,12 @@ fun MusicApp() {
             transitionSpec = {
                 when {
                     targetState is Screen.NowPlaying ->
-                        (slideInVertically(tween(280)) { it / 3 } + fadeIn(tween(280))) togetherWith
-                            fadeOut(tween(190))
+                        (slideInVertically(tween(Tokens.AnimMedMs)) { it / 3 } + fadeIn(tween(Tokens.AnimMedMs))) togetherWith
+                            fadeOut(tween(Tokens.AnimFastMs))
                     initialState is Screen.NowPlaying ->
-                        fadeIn(tween(230)) togetherWith
-                            (slideOutVertically(tween(230)) { it / 3 } + fadeOut(tween(230)))
-                    else -> fadeIn(tween(200)) togetherWith fadeOut(tween(150))
+                        fadeIn(tween(Tokens.AnimMedMs)) togetherWith
+                            (slideOutVertically(tween(Tokens.AnimMedMs)) { it / 3 } + fadeOut(tween(Tokens.AnimMedMs)))
+                    else -> fadeIn(tween(Tokens.AnimMedMs)) togetherWith fadeOut(tween(Tokens.AnimFastMs))
                 }
             },
             label = "screenTransition"
@@ -626,7 +629,7 @@ fun MusicApp() {
                     Row(
                         Modifier
                             .fillMaxWidth()
-                            .padding(start = 20.dp, top = 20.dp, end = 12.dp, bottom = 4.dp),
+                            .padding(start = 16.dp, top = 16.dp, end = 12.dp, bottom = 4.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(Modifier.weight(1f)) {
@@ -652,7 +655,7 @@ fun MusicApp() {
                                 tint = Color.White, modifier = Modifier.size(21.dp)
                             )
                         }
-                        Spacer(Modifier.width(10.dp))
+                        Spacer(Modifier.width(12.dp))
                         Box(
                             Modifier
                                 .size(42.dp)
@@ -698,7 +701,7 @@ fun MusicApp() {
                                             tint = if (tab == i) Color.White else Color(0xFF7A7A85),
                                             modifier = Modifier.size(16.dp)
                                         )
-                                        Spacer(Modifier.width(5.dp))
+                                        Spacer(Modifier.width(4.dp))
                                         Text(
                                             name, fontSize = 13.sp, softWrap = false, maxLines = 1,
                                             color = if (tab == i) Color.White else Color(0xFF7A7A85)
@@ -720,7 +723,7 @@ fun MusicApp() {
                             AnimatedContent(
                                 targetState = tab,
                                 transitionSpec = {
-                                    fadeIn(tween(170)) togetherWith fadeOut(tween(110))
+                                    fadeIn(tween(Tokens.AnimFastMs)) togetherWith fadeOut(tween(Tokens.AnimFastMs))
                                 },
                                 label = "tabTransition"
                             ) { t ->
@@ -762,8 +765,8 @@ private fun MiniPlayer(onOpen: () -> Unit, onToggle: () -> Unit, onNext: () -> U
     Column(
         Modifier
             .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 10.dp)
-            .clip(RoundedCornerShape(18.dp))
+            .padding(horizontal = 12.dp, vertical = 12.dp)
+            .clip(Tokens.CardShape)
             .background(Color(0xFF1F1F26))
             .clickable { onOpen() }
     ) {
@@ -777,7 +780,7 @@ private fun MiniPlayer(onOpen: () -> Unit, onToggle: () -> Unit, onNext: () -> U
             )
         }
         Row(
-            Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             CoverImage(track, 46.dp, crossfade = true, modifier = Modifier.clip(CircleShape))
@@ -797,8 +800,8 @@ private fun MiniPlayer(onOpen: () -> Unit, onToggle: () -> Unit, onNext: () -> U
                 AnimatedContent(
                     targetState = PlayerState.isPlaying,
                     transitionSpec = {
-                        (fadeIn(tween(140)) + scaleIn(initialScale = 0.75f, animationSpec = tween(140))) togetherWith
-                            fadeOut(tween(90))
+                        (fadeIn(tween(Tokens.AnimFastMs)) + scaleIn(initialScale = 0.75f, animationSpec = tween(Tokens.AnimFastMs))) togetherWith
+                            fadeOut(tween(Tokens.AnimFastMs))
                     },
                     label = "miniPlayIcon"
                 ) { playing ->

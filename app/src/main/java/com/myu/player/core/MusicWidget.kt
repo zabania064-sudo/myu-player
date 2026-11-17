@@ -113,8 +113,11 @@ class MusicWidget : AppWidgetProvider() {
          * Thresholds are derived from what typical placements report
          * on a 720x1600 (360dp-wide logical) phone: a 4x2 slot is
          * ~300–330 wide x ~110–150 high, a 4x3 slot ~300–330 x
-         * ~155–260. Height decides first: under ~128dp only compact's
-         * 56dp cover fits the inner height; from ~168dp the tall
+         * ~155–260. Height decides first: under ~140dp only compact's
+         * 72dp cover fits the inner height (v0.4.3: covers grew ~30% —
+         * standard/tall 88→112dp, compact 56→72dp — so the standard
+         * threshold rose from 128 to 140 to keep the 112dp cover
+         * inside the padded card); from ~168dp the tall
          * variant's weighted top area + bottom bar takes over. In
          * between, width >= 280dp is a full-size widget (standard);
          * anything narrower is a genuinely small slot (compact).
@@ -151,7 +154,7 @@ class MusicWidget : AppWidgetProvider() {
             val h = opts.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 0)
             if (w <= 0 || h <= 0) return R.layout.widget_music
             return when {
-                h < 128 -> R.layout.widget_music_compact
+                h < 140 -> R.layout.widget_music_compact
                 h >= 168 -> R.layout.widget_music_tall
                 w >= 280 -> R.layout.widget_music
                 else -> R.layout.widget_music_compact

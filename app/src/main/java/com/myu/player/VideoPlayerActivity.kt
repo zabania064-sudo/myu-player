@@ -111,6 +111,7 @@ import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
 import com.myu.player.core.HistoryEntry
+import com.myu.player.core.VideoPlayQueue
 import com.myu.player.core.VideoPrefs
 import com.myu.player.core.VideoStore
 import com.myu.player.ui.Tokens
@@ -192,6 +193,11 @@ class VideoPlayerActivity : ComponentActivity() {
         const val EXTRA_SUB_LABEL = "sub_label"
         const val EXTRA_USER_AGENT = "user_agent"
 
+        /** Set when the queue travels in [VideoPlayQueue] instead of the
+         * extras — the only safe way to hand over a list that can hold
+         * thousands of entries (Binder's ~1 MB transaction limit). */
+        const val EXTRA_FROM_QUEUE = "from_queue"
+
         fun intent(
             context: Context,
             urls: List<String>,
@@ -215,6 +221,18 @@ class VideoPlayerActivity : ComponentActivity() {
                 putExtra(EXTRA_SUB_LABEL, subLabel)
             }
         }
+
+        /**
+         * Launch with the queue already placed in [VideoPlayQueue] by
+         * the caller. The Intent itself carries only the start index,
+         * so a queue of any size fits — no Binder limit to hit.
+         */
+        fun intentFromQueue(context: Context, index: Int = 0): Intent {
+            return Intent(context, VideoPlayerActivity::class.java).apply {
+                putExtra(EXTRA_FROM_QUEUE, true)
+                putExtra(EXTRA_INDEX, index)
+            }
+        }
     }
 
     private var player: ExoPlayer? = null
@@ -227,9 +245,24 @@ class VideoPlayerActivity : ComponentActivity() {
         WindowCompat.setDecorFitsSystemWindows(window, false)
         hideSystemBars()
 
-        val urls = intent.getStringArrayExtra(EXTRA_URLS)?.toList() ?: emptyList()
-        val titles = intent.getStringArrayExtra(EXTRA_TITLES)?.toList() ?: urls
-        val sublines = intent.getStringArrayExtra(EXTRA_SUBLINES)?.toList() ?: emptyList()
+        // Queue handoff: prefer the in-memory VideoPlayQueue when this
+        // launch says the queue lives there; fall back to the Intent
+        // extras (single-item launches, or a queue launch whose process
+        // died and took the holder with it). Both empty -> finish()
+        // below, gracefully.
+        val fromQueue = intent.getBooleanExtra(EXTRA_FROM_QUEUE, false)
+        val urls: List<String>
+        val titles: List<String>
+        val sublines: List<String>
+        if (fromQueue && !VideoPlayQueue.isEmpty) {
+            urls = VideoPlayQueue.urls
+            titles = VideoPlayQueue.titles.ifEmpty { urls }
+            sublines = VideoPlayQueue.sublines
+        } else {
+            urls = intent.getStringArrayExtra(EXTRA_URLS)?.toList() ?: emptyList()
+            titles = intent.getStringArrayExtra(EXTRA_TITLES)?.toList() ?: urls
+            sublines = intent.getStringArrayExtra(EXTRA_SUBLINES)?.toList() ?: emptyList()
+        }
         val startIndex = intent.getIntExtra(EXTRA_INDEX, 0).coerceIn(0, (urls.size - 1).coerceAtLeast(0))
         val headerNames = intent.getStringArrayExtra(EXTRA_HEADER_NAMES)?.toList() ?: emptyList()
         val headerValues = intent.getStringArrayExtra(EXTRA_HEADER_VALUES)?.toList() ?: emptyList()
@@ -456,6 +489,20 @@ private fun PlayerScreen(
     }
 
     fun key(): String = urls[index]
+
+    /**
+     * Cycle the screen adjustment Fit → Fill → Zoom. The in-player
+     * button and the overflow-menu entry write the SAME
+     * "default_aspect" pref the video settings ChipRow edits — before
+     * v0.4.3 they kept separate state and could disagree with the
+     * setting. One source of truth; resizeMode applies it to the
+     * playing video immediately.
+     */
+    fun cycleAspect() {
+        val next = (aspectMode + 1) % 3
+        aspectMode = next
+        VideoPrefs.putInt(context, "default_aspect", next)
+    }
     fun isStreamItem(): Boolean =
         urls[index].startsWith("http://") || urls[index].startsWith("https://")
 
@@ -879,6 +926,20 @@ private fun PlayerScreen(
                         var startBrightness = 0f
                         var startVolume = 0
                         var accumX = 0f
+                        // Scrub mapping (v0.4.3): drag distance maps
+                        // continuously to time — a full-width drag is
+                        // worth min(duration, 180s), so the same swipe
+                        // always means the same seconds on any video:
+                        // a short drag is a few seconds, a full swipe
+                        // is minutes on a long video and the whole
+                        // clip on a short one. The seek itself applies
+                        // on release only; during the drag the player
+                        // just shows where it will land.
+                        fun seekDeltaMs(): Long {
+                            if (durationMs <= 0 || size.width <= 0) return 0L
+                            val windowMs = minOf(durationMs, 180_000L)
+                            return (accumX / size.width * windowMs).toLong()
+                        }
                         detectDragGestures(
                             onDragStart = { offset ->
                                 startPos = player.currentPosition
@@ -890,11 +951,11 @@ private fun PlayerScreen(
                                 startVolume = am.getStreamVolume(AudioManager.STREAM_MUSIC)
                             },
                             onDragEnd = {
-                                if (verticalMode == 0 && VideoPrefs.swipeSeek(context) &&
-                                    durationMs > 0 && kotlin.math.abs(accumX) > 24f
-                                ) {
-                                    val deltaMs = (accumX / size.width * durationMs * 0.5f).toLong()
-                                    player.seekTo(clampedSeek(startPos + deltaMs))
+                                if (verticalMode == 0 && VideoPrefs.swipeSeek(context)) {
+                                    val deltaMs = seekDeltaMs()
+                                    if (kotlin.math.abs(deltaMs) >= 1_000L) {
+                                        player.seekTo(clampedSeek(startPos + deltaMs))
+                                    }
                                 }
                                 dragPreview = null
                                 verticalMode = 0
@@ -933,9 +994,18 @@ private fun PlayerScreen(
                                     }
                                 } else if (horizontal && VideoPrefs.swipeSeek(context) && durationMs > 0) {
                                     accumX += dragAmount.x
-                                    val deltaMs = (accumX / size.width * durationMs * 0.5f).toLong()
-                                    val target = (startPos + deltaMs).coerceIn(0, durationMs)
-                                    dragPreview = formatTime(target) + " / " + formatTime(durationMs)
+                                    if (kotlin.math.abs(accumX) > 12f) {
+                                        val deltaMs = seekDeltaMs()
+                                        val target = (startPos + deltaMs).coerceIn(0, durationMs)
+                                        val absDelta = kotlin.math.abs(deltaMs)
+                                        val deltaText = if (absDelta < 60_000L) {
+                                            "${absDelta / 1000}s"
+                                        } else {
+                                            formatTime(absDelta)
+                                        }
+                                        dragPreview = (if (deltaMs >= 0) "+" else "−") + deltaText +
+                                            " · " + formatTime(target) + " / " + formatTime(durationMs)
+                                    }
                                 }
                             }
                         )
@@ -954,7 +1024,7 @@ private fun PlayerScreen(
             Text(
                 seekFlash ?: "", color = Color.White, fontSize = 20.sp,
                 fontWeight = FontWeight.Bold,
-                modifier = Modifier.padding(horizontal = 40.dp)
+                modifier = Modifier.padding(horizontal = 24.dp)
             )
         }
         if (dragPreview != null) {
@@ -963,9 +1033,9 @@ private fun PlayerScreen(
                     dragPreview!!, color = Color.White, fontSize = 16.sp,
                     fontWeight = FontWeight.Medium,
                     modifier = Modifier
-                        .clip(RoundedCornerShape(10.dp))
+                        .clip(Tokens.ThumbShape)
                         .background(Color.Black.copy(alpha = 0.65f))
-                        .padding(horizontal = 14.dp, vertical = 8.dp)
+                        .padding(horizontal = 16.dp, vertical = 8.dp)
                 )
             }
         }
@@ -976,7 +1046,7 @@ private fun PlayerScreen(
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Text(errorText!!, color = Tokens.Danger, fontSize = 14.sp)
-                Spacer(Modifier.height(10.dp))
+                Spacer(Modifier.height(12.dp))
                 Box(
                     Modifier
                         .clip(CircleShape)
@@ -985,7 +1055,7 @@ private fun PlayerScreen(
                             errorText = null
                             loadItem(index)
                         }
-                        .padding(horizontal = 20.dp, vertical = 10.dp)
+                        .padding(horizontal = 16.dp, vertical = 12.dp)
                 ) {
                     Text("Retry", color = Tokens.Bg, fontSize = 14.sp, fontWeight = FontWeight.Medium)
                 }
@@ -1007,7 +1077,7 @@ private fun PlayerScreen(
                     Box(
                         Modifier
                             .align(Alignment.CenterStart)
-                            .padding(20.dp)
+                            .padding(16.dp)
                             .size(52.dp)
                             .clip(CircleShape)
                             .background(Tokens.SurfaceHighest)
@@ -1022,11 +1092,11 @@ private fun PlayerScreen(
                         Row(
                             Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             PlayerIconButton(Icons.Filled.ArrowBack, "Back") { onBack() }
-                            Spacer(Modifier.width(6.dp))
+                            Spacer(Modifier.width(8.dp))
                             Column(Modifier.weight(1f)) {
                                 Text(
                                     titles.getOrNull(index) ?: "",
@@ -1048,7 +1118,7 @@ private fun PlayerScreen(
                             Row(
                                 Modifier.align(Alignment.Center),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(28.dp)
+                                horizontalArrangement = Arrangement.spacedBy(24.dp)
                             ) {
                                 PlayerIconButton(
                                     Icons.Filled.SkipPrevious, "Previous",
@@ -1094,7 +1164,7 @@ private fun PlayerScreen(
                         Column(
                             Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 6.dp)
+                                .padding(horizontal = 16.dp, vertical = 8.dp)
                         ) {
                             Row(
                                 Modifier.fillMaxWidth(),
@@ -1136,7 +1206,7 @@ private fun PlayerScreen(
                                 // just above the seekbar, per the reference.
                                 Box(
                                     Modifier
-                                        .height(44.dp)
+                                        .height(Tokens.ButtonHeight)
                                         .clip(CircleShape)
                                         .background(Color.White)
                                         .clickableScale {
@@ -1160,7 +1230,7 @@ private fun PlayerScreen(
                                     Modifier
                                         .size(48.dp)
                                         .clip(CircleShape)
-                                        .clickableScale { aspectMode = (aspectMode + 1) % 3 }
+                                        .clickableScale { cycleAspect() }
                                         .padding(4.dp),
                                     contentAlignment = Alignment.Center
                                 ) {
@@ -1177,7 +1247,7 @@ private fun PlayerScreen(
                                     formatTime((scrub?.times(durationMs.toFloat())?.toLong()) ?: positionMs),
                                     color = Color.White, fontSize = 13.sp
                                 )
-                                Spacer(Modifier.width(10.dp))
+                                Spacer(Modifier.width(12.dp))
                                 ThinSeekBar(
                                     fraction = if (durationMs > 0) {
                                         positionMs.toFloat() / durationMs
@@ -1195,7 +1265,7 @@ private fun PlayerScreen(
                                     onScrubCancel = { scrub = null },
                                     modifier = Modifier.weight(1f)
                                 )
-                                Spacer(Modifier.width(10.dp))
+                                Spacer(Modifier.width(12.dp))
                                 Text(
                                     if (showRemaining) {
                                         val rem = (durationMs - positionMs).coerceAtLeast(0)
@@ -1258,15 +1328,15 @@ private fun PlayerScreen(
         Dialog(onDismissRequest = { showMenu = false }) {
             Column(
                 Modifier
-                    .clip(RoundedCornerShape(16.dp))
+                    .clip(Tokens.CardShape)
                     .background(Tokens.Surface)
-                    .padding(18.dp)
+                    .padding(16.dp)
             ) {
                 Text("Player", color = Tokens.TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.Bold)
-                Spacer(Modifier.height(10.dp))
+                Spacer(Modifier.height(12.dp))
                 val items = listOf(
                     "Aspect: " + when (aspectMode) { 1 -> "Fill"; 2 -> "Zoom"; else -> "Fit" } to {
-                        aspectMode = (aspectMode + 1) % 3
+                        cycleAspect()
                     },
                     "Resume bookmark: " + formatTime(store.resumePos(key())) to { },
                     "Restart from beginning" to {
@@ -1278,17 +1348,17 @@ private fun PlayerScreen(
                     Box(
                         Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
+                            .clip(Tokens.ThumbShape)
                             .clickable { act() }
-                            .padding(vertical = 12.dp, horizontal = 6.dp)
+                            .padding(vertical = 12.dp, horizontal = 8.dp)
                     ) {
                         Text(label, color = Tokens.TextPrimary, fontSize = 15.sp)
                     }
                 }
-                Spacer(Modifier.height(6.dp))
+                Spacer(Modifier.height(8.dp))
                 Text(
                     "Close", color = Tokens.TextSecondary, fontSize = 14.sp,
-                    modifier = Modifier.clickable { showMenu = false }.padding(6.dp)
+                    modifier = Modifier.clickable { showMenu = false }.padding(8.dp)
                 )
             }
         }
@@ -1441,9 +1511,9 @@ private fun TrackSheet(
     Dialog(onDismissRequest = onDismiss) {
         Column(
             Modifier
-                .clip(RoundedCornerShape(16.dp))
+                .clip(Tokens.CardShape)
                 .background(Tokens.Surface)
-                .padding(18.dp)
+                .padding(16.dp)
                 .verticalScroll(rememberScrollState())
         ) {
             Text(title, color = Tokens.TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.Bold)
@@ -1460,7 +1530,7 @@ private fun TrackSheet(
                 Text(
                     "No ${title.lowercase()} tracks in this video.",
                     color = Tokens.TextMuted, fontSize = 14.sp,
-                    modifier = Modifier.padding(vertical = 10.dp)
+                    modifier = Modifier.padding(vertical = 12.dp)
                 )
             }
             for (opt in options) {
@@ -1480,7 +1550,7 @@ private fun TrackSheet(
                 Text(
                     "Attached file: $extFileLabel",
                     color = Tokens.TextSecondary, fontSize = 13.sp,
-                    modifier = Modifier.padding(vertical = 6.dp, horizontal = 6.dp)
+                    modifier = Modifier.padding(vertical = 8.dp, horizontal = 8.dp)
                 )
                 if (onRemoveFile != null) {
                     SheetActionRow("Remove attached file") { onRemoveFile() }
@@ -1492,15 +1562,15 @@ private fun TrackSheet(
             // Subtitle styling without leaving the player (fix #4) —
             // same persisted prefs as Video Settings.
             if (showSubSettings) {
-                Spacer(Modifier.height(14.dp))
+                Spacer(Modifier.height(16.dp))
                 Text(
                     "Subtitle settings", color = Tokens.TextPrimary,
                     fontSize = 15.sp, fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(horizontal = 6.dp)
+                    modifier = Modifier.padding(horizontal = 8.dp)
                 )
                 Text(
                     "Text size", color = Tokens.TextSecondary, fontSize = 13.sp,
-                    modifier = Modifier.padding(top = 10.dp, bottom = 6.dp, start = 6.dp, end = 6.dp)
+                    modifier = Modifier.padding(top = 12.dp, bottom = 8.dp, start = 8.dp, end = 8.dp)
                 )
                 val sizes = listOf(50, 75, 100, 125, 150, 200)
                 SheetChipRow(
@@ -1514,7 +1584,7 @@ private fun TrackSheet(
                 )
                 Text(
                     "Text colour", color = Tokens.TextSecondary, fontSize = 13.sp,
-                    modifier = Modifier.padding(top = 10.dp, bottom = 6.dp, start = 6.dp, end = 6.dp)
+                    modifier = Modifier.padding(top = 12.dp, bottom = 8.dp, start = 8.dp, end = 8.dp)
                 )
                 val colors = listOf(
                     0xFFFFFFFF.toInt() to "White",
@@ -1531,7 +1601,7 @@ private fun TrackSheet(
                         onSubStyleChanged()
                     }
                 )
-                Spacer(Modifier.height(6.dp))
+                Spacer(Modifier.height(8.dp))
                 TrackRowItem("Background behind subtitles", VideoPrefs.subBg(context)) {
                     VideoPrefs.putBool(context, "sub_bg", !VideoPrefs.subBg(context))
                     tick++
@@ -1539,7 +1609,7 @@ private fun TrackSheet(
                 }
                 Text(
                     "Font", color = Tokens.TextSecondary, fontSize = 13.sp,
-                    modifier = Modifier.padding(top = 6.dp, bottom = 6.dp, start = 6.dp, end = 6.dp)
+                    modifier = Modifier.padding(top = 8.dp, bottom = 8.dp, start = 8.dp, end = 8.dp)
                 )
                 SheetChipRow(
                     options = listOf("Default", "Sans", "Serif", "Mono"),
@@ -1551,10 +1621,10 @@ private fun TrackSheet(
                     }
                 )
             }
-            Spacer(Modifier.height(6.dp))
+            Spacer(Modifier.height(8.dp))
             Text(
                 "Close", color = Tokens.TextSecondary, fontSize = 14.sp,
-                modifier = Modifier.clickable { onDismiss() }.padding(6.dp)
+                modifier = Modifier.clickable { onDismiss() }.padding(8.dp)
             )
         }
     }
@@ -1565,7 +1635,7 @@ private fun SheetActionRow(label: String, onClick: () -> Unit) {
     Box(
         Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
+            .clip(Tokens.ThumbShape)
             .background(Tokens.SurfaceHighest)
             .clickable { onClick() }
             .padding(vertical = 12.dp, horizontal = 12.dp)
@@ -1586,7 +1656,7 @@ private fun SheetChipRow(options: List<String>, selected: Int, onPick: (Int) -> 
             Box(
                 Modifier
                     .weight(1f)
-                    .height(38.dp)
+                    .height(Tokens.ButtonHeight)
                     .clip(CircleShape)
                     .background(if (isSel) Tokens.TextPrimary else Tokens.SurfaceHighest)
                     .clickable { onPick(i) },
@@ -1608,9 +1678,9 @@ private fun TrackRowItem(label: String, selected: Boolean, onClick: () -> Unit) 
     Row(
         Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
+            .clip(Tokens.ThumbShape)
             .clickable { onClick() }
-            .padding(vertical = 12.dp, horizontal = 6.dp),
+            .padding(vertical = 12.dp, horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(

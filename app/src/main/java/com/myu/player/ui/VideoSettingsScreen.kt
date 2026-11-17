@@ -47,9 +47,17 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.material.icons.filled.CloudUpload
+import androidx.compose.runtime.rememberCoroutineScope
+import com.myu.player.core.Backup
 import com.myu.player.core.VideoLibrary
 import com.myu.player.core.VideoPrefs
 import com.myu.player.core.VideoStore
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 
 @Composable
@@ -59,6 +67,14 @@ fun VideoSettingsScreen(onBack: () -> Unit, onRescan: () -> Unit) {
     val store = remember { VideoStore(context) }
     var tick by remember { mutableStateOf(0) }
     fun refresh() { tick++ }
+    val scope = rememberCoroutineScope()
+    var backupStatus by remember { mutableStateOf("") }
+    val pickTree = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null) {
+            Backup.saveTree(context, uri)
+            backupStatus = "Backup folder set."
+        }
+    }
 
     Column(
         Modifier
@@ -77,7 +93,7 @@ fun VideoSettingsScreen(onBack: () -> Unit, onRescan: () -> Unit) {
             Spacer(Modifier.width(12.dp))
             Text("Video settings", color = Tokens.TextPrimary, fontSize = 26.sp, fontWeight = FontWeight.Bold)
         }
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(12.dp))
         val t = tick // re-read prefs on change
 
         VSectionCard(Icons.Filled.PlayCircle, "Internal player") {
@@ -212,7 +228,7 @@ fun VideoSettingsScreen(onBack: () -> Unit, onRescan: () -> Unit) {
                     Row(
                         Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
+                            .clip(Tokens.ThumbShape)
                             .clickable {
                                 val cur = VideoPrefs.selectedFolders(context)
                                 val next = if (cur == null) {
@@ -230,13 +246,13 @@ fun VideoSettingsScreen(onBack: () -> Unit, onRescan: () -> Unit) {
                                 onRescan()
                                 refresh()
                             }
-                            .padding(vertical = 9.dp, horizontal = 6.dp),
+                            .padding(vertical = 8.dp, horizontal = 8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Box(
                             Modifier
                                 .size(24.dp)
-                                .clip(RoundedCornerShape(6.dp))
+                                .clip(Tokens.ChipShape)
                                 .background(if (checked) Tokens.TextPrimary else Tokens.SurfaceHighest),
                             contentAlignment = Alignment.Center
                         ) {
@@ -258,7 +274,7 @@ fun VideoSettingsScreen(onBack: () -> Unit, onRescan: () -> Unit) {
                     }
                 }
                 if (selected != null) {
-                    Spacer(Modifier.height(6.dp))
+                    Spacer(Modifier.height(8.dp))
                     ActionButton("Show all folders") {
                         VideoPrefs.setSelectedFolders(context, null)
                         onRescan()
@@ -291,6 +307,55 @@ fun VideoSettingsScreen(onBack: () -> Unit, onRescan: () -> Unit) {
                 color = Tokens.TextMuted, fontSize = 12.sp
             )
         }
+
+        VSectionCard(Icons.Filled.CloudUpload, "Backup & restore") {
+            Text(
+                "The same app-data backup as the music settings: one file in your picked folder (a Drive folder works) covering both modes — playlists, favorites, IPTV lists, resume positions and settings.",
+                color = Tokens.TextMuted, fontSize = 12.sp
+            )
+            Spacer(Modifier.height(8.dp))
+            ActionButton("Choose backup folder") { pickTree.launch(null) }
+            ActionButton("Back up app data") {
+                if (Backup.savedTree(context) == null) {
+                    backupStatus = "Choose a backup folder first."
+                } else {
+                    backupStatus = "Saving app data…"
+                    scope.launch {
+                        val ok = withContext(Dispatchers.IO) { Backup.writeDataBackup(context) }
+                        backupStatus = if (ok) {
+                            "App data saved to the backup folder."
+                        } else {
+                            "Couldn't save app data — check the backup folder."
+                        }
+                    }
+                }
+            }
+            ActionButton("Restore app data") {
+                if (Backup.savedTree(context) == null) {
+                    backupStatus = "Choose a backup folder first."
+                } else {
+                    backupStatus = "Restoring app data…"
+                    scope.launch {
+                        val outcome = withContext(Dispatchers.IO) {
+                            val json = Backup.readDataBackup(context)
+                            when {
+                                json == null -> "No app-data backup found in that folder."
+                                else -> Backup.restoreData(context, json)
+                            }
+                        }
+                        if (outcome == null) {
+                            backupStatus = "App data restored."
+                            (context as? android.app.Activity)?.recreate()
+                        } else {
+                            backupStatus = outcome
+                        }
+                    }
+                }
+            }
+            if (backupStatus.isNotEmpty()) {
+                Text(backupStatus, color = Tokens.TextSecondary, fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp))
+            }
+        }
         Spacer(Modifier.height(24.dp))
     }
 }
@@ -300,14 +365,14 @@ private fun VSectionCard(icon: ImageVector, title: String, content: @Composable 
     Column(
         Modifier
             .fillMaxWidth()
-            .padding(vertical = 6.dp)
+            .padding(vertical = 8.dp)
             .clip(Tokens.CardShape)
             .background(Tokens.Surface)
             .padding(16.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(icon, contentDescription = null, tint = Tokens.TextPrimary, modifier = Modifier.size(20.dp))
-            Spacer(Modifier.width(10.dp))
+            Spacer(Modifier.width(12.dp))
             Text(title, color = Tokens.TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
         }
         Spacer(Modifier.height(12.dp))
@@ -319,7 +384,7 @@ private fun VSectionCard(icon: ImageVector, title: String, content: @Composable 
 private fun SettingLabel(text: String) {
     Text(
         text, color = Tokens.TextSecondary, fontSize = 14.sp,
-        modifier = Modifier.padding(top = 10.dp, bottom = 8.dp)
+        modifier = Modifier.padding(top = 12.dp, bottom = 8.dp)
     )
 }
 
@@ -347,7 +412,7 @@ private fun ChipRow(options: List<String>, selected: Int, onPick: (Int) -> Unit)
             Box(
                 Modifier
                     .weight(1f)
-                    .height(40.dp)
+                    .height(Tokens.ButtonHeight)
                     .clip(CircleShape)
                     .background(if (isSel) Tokens.TextPrimary else Tokens.SurfaceHighest)
                     .clickable { onPick(i) },
@@ -369,7 +434,7 @@ private fun ActionButton(label: String, onClick: () -> Unit) {
     Box(
         Modifier
             .fillMaxWidth()
-            .height(44.dp)
+            .height(Tokens.ButtonHeight)
             .clip(CircleShape)
             .background(Tokens.SurfaceHighest)
             .clickableScale { onClick() },
@@ -377,7 +442,7 @@ private fun ActionButton(label: String, onClick: () -> Unit) {
     ) {
         Text(label, color = Tokens.TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
     }
-    Spacer(Modifier.height(6.dp))
+    Spacer(Modifier.height(8.dp))
 }
 
 @Composable
@@ -394,11 +459,11 @@ private fun LangField(label: String, initial: String, onSet: (String) -> Unit) {
         Spacer(Modifier.width(8.dp))
         Box(
             Modifier
-                .height(44.dp)
+                .height(Tokens.ButtonHeight)
                 .clip(CircleShape)
                 .background(Tokens.TextPrimary)
                 .clickableScale { onSet(value.trim()) }
-                .padding(horizontal = 18.dp),
+                .padding(horizontal = 16.dp),
             contentAlignment = Alignment.Center
         ) {
             Text("Set", color = Tokens.Bg, fontSize = 14.sp, fontWeight = FontWeight.Medium)

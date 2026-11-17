@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Compact placement, LYRICS COLLAPSED variant (v0.3.8): the same
      geometry fix as widget_music_nolyric.xml at compact metrics.
-     The cover + title/artist group is one 56dp row centered as a
+     The cover + title/artist group is one 72dp row centered as a
      unit in the full card height (cover exactly where the shared
      compact layout puts it), the text column is wrap_content
      centered against the cover inside that row, and the controls
@@ -18,14 +18,14 @@
 
     <LinearLayout
         android:layout_width="match_parent"
-        android:layout_height="56dp"
+        android:layout_height="72dp"
         android:layout_gravity="center_vertical"
         android:orientation="horizontal">
 
         <ImageView
             android:id="@+id/widget_cover"
-            android:layout_width="56dp"
-            android:layout_height="56dp"
+            android:layout_width="72dp"
+            android:layout_height="72dp"
             android:contentDescription="Cover"
             android:scaleType="centerCrop"
             android:src="@drawable/ic_music" />

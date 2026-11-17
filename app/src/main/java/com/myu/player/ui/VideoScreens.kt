@@ -129,11 +129,11 @@ fun VideoThumb(path: String, modifier: Modifier = Modifier) {
     }
     Box(
         modifier
-            .clip(RoundedCornerShape(10.dp))
+            .clip(Tokens.ThumbShape)
             .background(Tokens.SurfaceHigh),
         contentAlignment = Alignment.Center
     ) {
-        Crossfade(targetState = bmp, animationSpec = tween(200), label = "vthumb") { b ->
+        Crossfade(targetState = bmp, animationSpec = tween(Tokens.AnimMedMs), label = "vthumb") { b ->
             if (b != null) {
                 Image(
                     bitmap = b.asImageBitmap(), contentDescription = null,
@@ -189,7 +189,7 @@ private fun ChannelLogo(url: String) {
     Box(
         Modifier
             .size(44.dp)
-            .clip(RoundedCornerShape(8.dp))
+            .clip(Tokens.ChipShape)
             .background(Tokens.SurfaceHigh),
         contentAlignment = Alignment.Center
     ) {
@@ -228,7 +228,7 @@ fun VideoHome(
         Row(
             Modifier
                 .fillMaxWidth()
-                .padding(start = 20.dp, top = 20.dp, end = 12.dp, bottom = 4.dp),
+                .padding(start = 16.dp, top = 16.dp, end = 12.dp, bottom = 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Column(Modifier.weight(1f)) {
@@ -252,7 +252,7 @@ fun VideoHome(
                     tint = Color.White, modifier = Modifier.size(21.dp)
                 )
             }
-            Spacer(Modifier.width(10.dp))
+            Spacer(Modifier.width(12.dp))
             Box(
                 Modifier
                     .size(42.dp)
@@ -302,7 +302,7 @@ fun VideoHome(
                                 tint = if (tab == i) Color.White else Tokens.TextMuted,
                                 modifier = Modifier.size(16.dp)
                             )
-                            Spacer(Modifier.width(5.dp))
+                            Spacer(Modifier.width(4.dp))
                             Text(
                                 name, fontSize = 13.sp, softWrap = false, maxLines = 1,
                                 color = if (tab == i) Color.White else Tokens.TextMuted
@@ -385,7 +385,7 @@ private fun VideosTab(
                     .weight(1f)
                     .clip(CircleShape)
                     .background(Tokens.SurfaceHigh)
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Icon(Icons.Filled.Search, contentDescription = null, tint = Tokens.TextMuted, modifier = Modifier.size(18.dp))
@@ -484,10 +484,10 @@ private fun VideoRow(
     Row(
         Modifier
             .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 3.dp)
-            .clip(RoundedCornerShape(14.dp))
+            .padding(horizontal = 12.dp, vertical = 4.dp)
+            .clip(Tokens.CardShape)
             .clickable { onClick() }
-            .padding(horizontal = 10.dp, vertical = 8.dp),
+            .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box {
@@ -604,7 +604,7 @@ private fun PlaylistPickerDialog(
                     Row(
                         Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
+                            .clip(Tokens.ThumbShape)
                             .clickable {
                                 val updated = lists.map {
                                     if (it.name == pl.name) {
@@ -617,11 +617,11 @@ private fun PlaylistPickerDialog(
                                 ).show()
                                 onDismiss()
                             }
-                            .padding(vertical = 10.dp, horizontal = 6.dp),
+                            .padding(vertical = 12.dp, horizontal = 8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(Icons.Filled.PlaylistPlay, contentDescription = null, tint = Tokens.TextSecondary)
-                        Spacer(Modifier.width(10.dp))
+                        Spacer(Modifier.width(12.dp))
                         Text(pl.name, color = Tokens.TextPrimary, fontSize = 15.sp)
                     }
                 }
@@ -670,7 +670,7 @@ private fun VideoFoldersTab(
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
@@ -678,9 +678,9 @@ private fun VideoFoldersTab(
                     modifier = Modifier
                         .clip(CircleShape)
                         .clickable { ui.openFolder = null }
-                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                        .padding(horizontal = 12.dp, vertical = 4.dp)
                 )
-                Spacer(Modifier.width(6.dp))
+                Spacer(Modifier.width(8.dp))
                 Column {
                     Text(
                         File(open).name.ifBlank { open }, color = Tokens.TextPrimary,
@@ -723,14 +723,14 @@ private fun VideoFoldersTab(
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
+                    .clip(Tokens.CardShape)
                     .background(Tokens.Surface)
                     .clickable { ui.openFolder = path }
-                    .padding(14.dp),
+                    .padding(16.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Icon(Icons.Filled.Folder, contentDescription = null, tint = Tokens.TextPrimary, modifier = Modifier.size(30.dp))
-                Spacer(Modifier.width(14.dp))
+                Spacer(Modifier.width(16.dp))
                 Column(Modifier.weight(1f)) {
                     Text(
                         File(path).name.ifBlank { path }, color = Tokens.TextPrimary,
@@ -767,7 +767,7 @@ private fun VideoPlaylistsTab(
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
@@ -775,9 +775,9 @@ private fun VideoPlaylistsTab(
                     modifier = Modifier
                         .clip(CircleShape)
                         .clickable { ui.openPlaylist = null }
-                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                        .padding(horizontal = 12.dp, vertical = 4.dp)
                 )
-                Spacer(Modifier.width(6.dp))
+                Spacer(Modifier.width(8.dp))
                 Text(
                     open, color = Tokens.TextPrimary, fontSize = 18.sp,
                     fontWeight = FontWeight.Bold, maxLines = 1, modifier = Modifier.weight(1f)
@@ -817,11 +817,11 @@ private fun VideoPlaylistsTab(
         Box(
             Modifier
                 .padding(16.dp)
-                .height(46.dp)
+                .height(Tokens.ButtonHeight)
                 .clip(CircleShape)
                 .background(Tokens.TextPrimary)
                 .clickableScale { showCreate = true }
-                .padding(horizontal = 20.dp),
+                .padding(horizontal = 16.dp),
             contentAlignment = Alignment.Center
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -844,15 +844,15 @@ private fun VideoPlaylistsTab(
                     Row(
                         Modifier
                             .fillMaxWidth()
-                            .padding(vertical = 3.dp)
-                            .clip(RoundedCornerShape(14.dp))
+                            .padding(vertical = 4.dp)
+                            .clip(Tokens.CardShape)
                             .background(Tokens.Surface)
                             .clickable { ui.openPlaylist = pl.name }
-                            .padding(14.dp),
+                            .padding(16.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(Icons.Filled.PlaylistPlay, contentDescription = null, tint = Tokens.TextPrimary, modifier = Modifier.size(28.dp))
-                        Spacer(Modifier.width(14.dp))
+                        Spacer(Modifier.width(16.dp))
                         Column(Modifier.weight(1f)) {
                             Text(pl.name, color = Tokens.TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.Medium)
                             Text("${pl.paths.size} videos", color = Tokens.TextMuted, fontSize = 12.sp)
@@ -924,7 +924,7 @@ private fun HistoryTab(
             val hasHistory = history.isNotEmpty()
             Box(
                 Modifier
-                    .height(42.dp)
+                    .height(Tokens.ButtonHeight)
                     .clip(CircleShape)
                     .background(Tokens.SurfaceHighest)
                     .then(
@@ -944,7 +944,7 @@ private fun HistoryTab(
                         tint = if (hasHistory) Tokens.TextPrimary else Tokens.TextMuted,
                         modifier = Modifier.size(17.dp)
                     )
-                    Spacer(Modifier.width(7.dp))
+                    Spacer(Modifier.width(8.dp))
                     Text(
                         "Hide all", fontSize = 13.sp, fontWeight = FontWeight.Medium,
                         color = if (hasHistory) Tokens.TextPrimary else Tokens.TextMuted
@@ -976,8 +976,8 @@ private fun HistoryRow(e: HistoryEntry, actions: VideoActions) {
     Row(
         Modifier
             .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 3.dp)
-            .clip(RoundedCornerShape(14.dp))
+            .padding(horizontal = 12.dp, vertical = 4.dp)
+            .clip(Tokens.CardShape)
             .clickable {
                 if (e.isStream) {
                     actions.playSingle(e.key, e.title, e.subtitle)
@@ -995,7 +995,7 @@ private fun HistoryRow(e: HistoryEntry, actions: VideoActions) {
                     }
                 }
             }
-            .padding(horizontal = 10.dp, vertical = 8.dp),
+            .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         if (e.isStream) {
@@ -1003,7 +1003,7 @@ private fun HistoryRow(e: HistoryEntry, actions: VideoActions) {
                 Modifier
                     .width(104.dp)
                     .aspectRatio(16f / 9f)
-                    .clip(RoundedCornerShape(10.dp))
+                    .clip(Tokens.ThumbShape)
                     .background(Tokens.SurfaceHigh),
                 contentAlignment = Alignment.Center
             ) {
@@ -1175,7 +1175,7 @@ private fun IptvTab(
                                 selectedName = pl.name
                                 group = null
                             }
-                            .padding(horizontal = 14.dp, vertical = 9.dp)
+                            .padding(horizontal = 16.dp, vertical = 8.dp)
                     ) {
                         Text(
                             "${pl.name} (${pl.channels.size})",
@@ -1216,10 +1216,10 @@ private fun IptvTab(
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 6.dp)
+                    .padding(horizontal = 16.dp, vertical = 8.dp)
                     .clip(CircleShape)
                     .background(Tokens.SurfaceHigh)
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Icon(Icons.Filled.Search, contentDescription = null, tint = Tokens.TextMuted, modifier = Modifier.size(18.dp))
@@ -1245,7 +1245,7 @@ private fun IptvTab(
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 2.dp)
+                    .padding(horizontal = 16.dp, vertical = 4.dp)
                     .horizontalScroll(androidx.compose.foundation.rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
@@ -1268,7 +1268,7 @@ private fun IptvTab(
                         Text(
                             "FAVOURITES", color = Tokens.TextMuted, fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(start = 20.dp, top = 12.dp, bottom = 4.dp)
+                            modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 4.dp)
                         )
                     }
                     itemsIndexed(favChannels, key = { i, ch -> "fav-$i-" + ch.favKey }) { _, ch ->
@@ -1284,7 +1284,7 @@ private fun IptvTab(
                         Text(
                             "ALL CHANNELS", color = Tokens.TextMuted, fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(start = 20.dp, top = 12.dp, bottom = 4.dp)
+                            modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 4.dp)
                         )
                     }
                 }
@@ -1327,7 +1327,7 @@ private fun IptvTab(
                         label = { Text("Name") }, singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
-                    Spacer(Modifier.height(10.dp))
+                    Spacer(Modifier.height(12.dp))
                     OutlinedTextField(
                         value = url, onValueChange = { url = it },
                         label = { Text("Playlist URL (.m3u)") }, singleLine = true,
@@ -1401,11 +1401,11 @@ private fun fetchPlaylist(context: android.content.Context, pl: IptvPlaylist): L
 private fun PillButton(label: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
     Box(
         modifier
-            .height(44.dp)
+            .height(Tokens.ButtonHeight)
             .clip(CircleShape)
             .background(Tokens.SurfaceHighest)
             .clickableScale { onClick() }
-            .padding(horizontal = 10.dp),
+            .padding(horizontal = 12.dp),
         contentAlignment = Alignment.Center
     ) {
         Text(
@@ -1422,7 +1422,7 @@ private fun GroupChip(label: String, selected: Boolean, onClick: () -> Unit) {
             .clip(CircleShape)
             .background(if (selected) Tokens.TextPrimary else Tokens.SurfaceHighest)
             .clickable { onClick() }
-            .padding(horizontal = 12.dp, vertical = 7.dp)
+            .padding(horizontal = 12.dp, vertical = 8.dp)
     ) {
         Text(
             label, color = if (selected) Tokens.Bg else Tokens.TextSecondary,
@@ -1442,10 +1442,10 @@ private fun ChannelRow(
     Row(
         Modifier
             .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 3.dp)
-            .clip(RoundedCornerShape(14.dp))
+            .padding(horizontal = 12.dp, vertical = 4.dp)
+            .clip(Tokens.CardShape)
             .clickable { onClick() }
-            .padding(horizontal = 10.dp, vertical = 8.dp),
+            .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         ChannelLogo(ch.logo)
@@ -1500,9 +1500,9 @@ private fun NetworkStreamForm(
                 modifier = Modifier
                     .clip(CircleShape)
                     .clickable { onBack() }
-                    .padding(horizontal = 10.dp, vertical = 4.dp)
+                    .padding(horizontal = 12.dp, vertical = 4.dp)
             )
-            Spacer(Modifier.width(6.dp))
+            Spacer(Modifier.width(8.dp))
             Text("Network stream", color = Tokens.TextPrimary, fontSize = 22.sp, fontWeight = FontWeight.Bold)
         }
         Column(
@@ -1522,7 +1522,7 @@ private fun NetworkStreamForm(
                 label = { Text("Additional headers (one per line, Name: value)") },
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(vertical = 6.dp),
+                    .padding(vertical = 8.dp),
                 minLines = 3,
                 colors = TextFieldDefaults.colors(
                     focusedContainerColor = Tokens.Surface,
@@ -1533,8 +1533,8 @@ private fun NetworkStreamForm(
         Box(
             Modifier
                 .fillMaxWidth()
-                .padding(vertical = 14.dp)
-                .height(52.dp)
+                .padding(vertical = 16.dp)
+                .height(Tokens.ButtonHeight)
                 .clip(CircleShape)
                 .background(if (url.isNotBlank()) Tokens.TextPrimary else Tokens.SurfaceHighest)
                 .clickableScale {
@@ -1578,7 +1578,7 @@ private fun StreamField(label: String, value: String, onChange: (String) -> Unit
         singleLine = true,
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 6.dp),
+            .padding(vertical = 8.dp),
         colors = TextFieldDefaults.colors(
             focusedContainerColor = Tokens.Surface,
             unfocusedContainerColor = Tokens.Surface

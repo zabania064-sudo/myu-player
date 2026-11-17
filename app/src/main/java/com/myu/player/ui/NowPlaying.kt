@@ -227,13 +227,13 @@ fun NowPlayingScreen(
                     contentDescription = "Up next",
                     onClick = onOpenQueue
                 )
-                Spacer(Modifier.width(10.dp))
+                Spacer(Modifier.width(12.dp))
                 CircleIconButton(
                     icon = Icons.Filled.Speaker,
                     contentDescription = "Audio output",
                     onClick = { showOutputs = true }
                 )
-                Spacer(Modifier.width(10.dp))
+                Spacer(Modifier.width(12.dp))
                 CircleIconButton(
                     icon = Icons.Filled.Settings,
                     contentDescription = "Settings",
@@ -300,7 +300,7 @@ fun NowPlayingScreen(
                     CoverImage(
                         track, coverSize, crossfade = true,
                         modifier = Modifier
-                            .clip(androidx.compose.foundation.shape.RoundedCornerShape(24.dp))
+                            .clip(Tokens.SheetShape)
                             .then(dismissDrag)
                     )
                 } else {
@@ -329,13 +329,13 @@ fun NowPlayingScreen(
                         )
                     }
                 }
-                Spacer(Modifier.height(if (showLyrics) 6.dp else 10.dp))
+                Spacer(Modifier.height(if (showLyrics) Tokens.SpaceSm else Tokens.SpaceMd))
                 // Item 7: the Disc/Box toggle lives BY THE COVER now — a
                 // labeled pill naming the current style, tap to switch.
                 // (Same control also exists in Settings → Appearance.)
                 Row(
                     Modifier
-                        .height(32.dp)
+                        .height(Tokens.ChipHeight)
                         .clip(CircleShape)
                         .background(Color.White.copy(alpha = 0.12f))
                         .clickable {
@@ -343,7 +343,7 @@ fun NowPlayingScreen(
                             context.getSharedPreferences("ui", android.content.Context.MODE_PRIVATE)
                                 .edit().putBoolean("box_mode", boxMode).apply()
                         }
-                        .padding(horizontal = 14.dp)
+                        .padding(horizontal = 16.dp)
                         .then(dismissDrag),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -352,14 +352,14 @@ fun NowPlayingScreen(
                         contentDescription = null, tint = Tokens.TextPrimary,
                         modifier = Modifier.size(18.dp)
                     )
-                    Spacer(Modifier.width(7.dp))
+                    Spacer(Modifier.width(8.dp))
                     Text(
                         if (boxMode) "Box cover" else "Disc cover",
                         color = Tokens.TextPrimary, fontSize = 13.sp,
                         fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false
                     )
                 }
-                Spacer(Modifier.height(if (showLyrics) 6.dp else 10.dp))
+                Spacer(Modifier.height(if (showLyrics) Tokens.SpaceSm else Tokens.SpaceMd))
                 Text(
                     track.title, color = Tokens.TextPrimary, fontSize = 22.sp,
                     fontWeight = FontWeight.Bold, maxLines = if (showLyrics) 1 else 2,
@@ -406,7 +406,7 @@ fun NowPlayingScreen(
                     // State tints ease between muted and lit instead of snapping.
                     val shuffleTint by androidx.compose.animation.animateColorAsState(
                         targetValue = if (PlayerState.shuffle) Tokens.TextPrimary else Tokens.TextMuted,
-                        animationSpec = tween(180), label = "shuffleTint"
+                        animationSpec = tween(Tokens.AnimFastMs), label = "shuffleTint"
                     )
                     IconButton(onClick = {
                         PlayerState.shuffle = !PlayerState.shuffle
@@ -441,8 +441,8 @@ fun NowPlayingScreen(
                         AnimatedContent(
                             targetState = PlayerState.isPlaying,
                             transitionSpec = {
-                                (fadeIn(tween(140)) + scaleIn(initialScale = 0.75f, animationSpec = tween(140))) togetherWith
-                                    fadeOut(tween(90))
+                                (fadeIn(tween(Tokens.AnimFastMs)) + scaleIn(initialScale = 0.75f, animationSpec = tween(Tokens.AnimFastMs))) togetherWith
+                                    fadeOut(tween(Tokens.AnimFastMs))
                             },
                             label = "playIcon"
                         ) { playing ->
@@ -474,7 +474,7 @@ fun NowPlayingScreen(
                         } else {
                             Tokens.TextPrimary
                         },
-                        animationSpec = tween(180), label = "repeatTint"
+                        animationSpec = tween(Tokens.AnimFastMs), label = "repeatTint"
                     )
                     IconButton(onClick = {
                         PlayerState.repeatMode = when (PlayerState.repeatMode) {
@@ -488,7 +488,7 @@ fun NowPlayingScreen(
                         AnimatedContent(
                             targetState = PlayerState.repeatMode,
                             transitionSpec = {
-                                fadeIn(tween(140)) togetherWith fadeOut(tween(90))
+                                fadeIn(tween(Tokens.AnimFastMs)) togetherWith fadeOut(tween(Tokens.AnimFastMs))
                             },
                             label = "repeatIcon"
                         ) { mode ->
@@ -544,7 +544,7 @@ fun NowPlayingScreen(
                         )
                     }
                 }
-                Spacer(Modifier.height(10.dp))
+                Spacer(Modifier.height(12.dp))
             }
         }
         if (showOutputs) {
@@ -585,9 +585,9 @@ private fun OutputPickerDialog(onDismiss: () -> Unit, onPick: (Int) -> Unit) {
                     Row(
                         Modifier
                             .fillMaxWidth()
-                            .clip(androidx.compose.foundation.shape.RoundedCornerShape(10.dp))
+                            .clip(Tokens.ThumbShape)
                             .clickable { onPick(out.id) }
-                            .padding(horizontal = 6.dp, vertical = 10.dp),
+                            .padding(horizontal = 8.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(
@@ -644,11 +644,11 @@ private fun ActionChip(
     // could stretch into tall pills when a sibling set the row height.
     Row(
         modifier
-            .height(44.dp)
+            .height(Tokens.ButtonHeight)
             .clip(CircleShape)
             .background(Color.White.copy(alpha = 0.12f))
             .clickable { onClick() }
-            .padding(horizontal = 10.dp),
+            .padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center
     ) {
@@ -673,7 +673,7 @@ private fun LyricsPanel(track: Track, modifier: Modifier = Modifier) {
             .fillMaxWidth()
             .clip(Tokens.CardShape)
             .background(Color.Black.copy(alpha = 0.45f))
-            .padding(horizontal = 16.dp, vertical = 14.dp)
+            .padding(horizontal = 16.dp, vertical = 16.dp)
     ) {
         when {
             list == null -> Text("Loading lyrics…", color = Tokens.TextMuted)
@@ -816,7 +816,7 @@ fun UpNextScreen(actions: UpNextActions, onBack: () -> Unit) {
                     Row(
                         Modifier
                             .fillMaxWidth()
-                            .padding(start = 20.dp, end = 8.dp, top = 14.dp, bottom = 2.dp),
+                            .padding(start = 16.dp, end = 8.dp, top = 16.dp, bottom = 4.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
@@ -902,7 +902,7 @@ private fun SectionLabel(text: String) {
     Text(
         text.uppercase(),
         color = Tokens.TextMuted, fontSize = 11.sp, fontWeight = FontWeight.Bold,
-        modifier = Modifier.padding(start = 20.dp, top = 14.dp, bottom = 2.dp)
+        modifier = Modifier.padding(start = 16.dp, top = 16.dp, bottom = 4.dp)
     )
 }
 
@@ -916,11 +916,11 @@ private fun QueueRow(
     Row(
         Modifier
             .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 3.dp)
-            .clip(androidx.compose.foundation.shape.RoundedCornerShape(14.dp))
+            .padding(horizontal = 12.dp, vertical = 4.dp)
+            .clip(Tokens.CardShape)
             .background(if (highlighted) Tokens.SurfaceHigh else Tokens.Bg)
             .then(if (onClick != null) Modifier.clickable { onClick() } else Modifier)
-            .padding(horizontal = 10.dp, vertical = 8.dp),
+            .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         CoverImage(track, 46.dp)

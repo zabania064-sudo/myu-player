@@ -426,6 +426,18 @@ class VideoStore(context: Context) {
         }
     }
 
+    /** Replace every resume position at once (backup restore, v0.4.3).
+     *  One save for the whole map instead of a write per entry. */
+    fun replaceResumeMap(map: Map<String, Long>) {
+        synchronized(LOCK) {
+            refresh()
+            val o = JSONObject()
+            for ((k, v) in map) o.put(k, v)
+            root.put("resume", o)
+            save()
+        }
+    }
+
     /** Every resume position at once — lists render from this snapshot
      *  instead of a per-row store read during composition. */
     fun resumeMap(): Map<String, Long> {

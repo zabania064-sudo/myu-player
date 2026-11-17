@@ -187,8 +187,8 @@ fun TrackRow(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 3.dp)
-            .clip(RoundedCornerShape(14.dp))
+            .padding(horizontal = 12.dp, vertical = 4.dp)
+            .clip(Tokens.CardShape)
             .background(
                 when {
                     selected -> Tokens.SurfaceHighest
@@ -197,7 +197,7 @@ fun TrackRow(
                 }
             )
             .combinedClickable(onClick = onClick, onLongClick = onLongClick)
-            .padding(horizontal = 10.dp, vertical = 8.dp),
+            .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         if (selectionMode) {
@@ -223,7 +223,7 @@ fun TrackRow(
                     )
                 }
             }
-            Spacer(Modifier.width(10.dp))
+            Spacer(Modifier.width(12.dp))
         }
         CoverImage(track, 52.dp)
         Spacer(Modifier.width(12.dp))
@@ -403,7 +403,7 @@ private fun BatchAction(
 ) {
     Column(
         modifier
-            .clip(RoundedCornerShape(12.dp))
+            .clip(Tokens.ThumbShape)
             .clickable(enabled = enabled) { onClick() }
             .padding(vertical = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally
@@ -413,7 +413,7 @@ private fun BatchAction(
             tint = if (enabled) Tokens.TextPrimary else Tokens.TextMuted,
             modifier = Modifier.size(22.dp)
         )
-        Spacer(Modifier.height(3.dp))
+        Spacer(Modifier.height(4.dp))
         Text(
             label, fontSize = 11.sp, maxLines = 1,
             color = if (enabled) Tokens.TextPrimary else Tokens.TextMuted
@@ -646,7 +646,7 @@ private fun BatchBar(
                             "each track's own value. Applies to MP3 files only.",
                         color = Tokens.TextMuted, fontSize = 13.sp
                     )
-                    Spacer(Modifier.height(10.dp))
+                    Spacer(Modifier.height(12.dp))
                     OutlinedTextField(
                         value = editArtist, onValueChange = { editArtist = it },
                         label = { Text("Artist") }, singleLine = true,
@@ -658,7 +658,7 @@ private fun BatchBar(
                         label = { Text("Album") }, singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
-                    Spacer(Modifier.height(6.dp))
+                    Spacer(Modifier.height(8.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         TextButton(onClick = { pickCover.launch("image/*") }) {
                             Text("Choose cover image", color = Tokens.TextPrimary)
@@ -763,7 +763,7 @@ fun TracksTab(
         Row(
             Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 10.dp),
+                .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             OutlinedTextField(
@@ -781,7 +781,7 @@ fun TracksTab(
                     }
                 },
                 singleLine = true,
-                shape = RoundedCornerShape(28.dp),
+                shape = Tokens.SheetShape,
                 colors = TextFieldDefaults.colors(
                     focusedContainerColor = Tokens.Surface,
                     unfocusedContainerColor = Tokens.Surface,
@@ -836,14 +836,14 @@ fun TracksTab(
             Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp)
-                .clip(RoundedCornerShape(28.dp))
+                .clip(Tokens.SheetShape)
                 .background(Tokens.TextPrimary)
                 .clickable { if (shown.isNotEmpty()) actions.playQueue(shown.shuffled(), 0, "Tracks") }
-                .padding(horizontal = 18.dp, vertical = 12.dp),
+                .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Icon(Icons.Filled.Shuffle, contentDescription = null, tint = Tokens.Bg, modifier = Modifier.size(20.dp))
-            Spacer(Modifier.width(10.dp))
+            Spacer(Modifier.width(12.dp))
             Text(
                 "Shuffle · ${shown.size} tracks",
                 color = Tokens.Bg, fontSize = 15.sp, fontWeight = FontWeight.SemiBold
@@ -936,7 +936,7 @@ private fun GroupTab(
                     Text("${list.size} tracks", color = Tokens.TextMuted, fontSize = 13.sp)
                 }
             }
-            Spacer(Modifier.height(6.dp))
+            Spacer(Modifier.height(8.dp))
             LazyColumn(
                 Modifier.weight(1f),
                 state = state.detailState,
@@ -981,8 +981,8 @@ private fun GroupTab(
         columns = GridCells.Fixed(2),
         state = state.gridState,
         contentPadding = PaddingValues(16.dp),
-        horizontalArrangement = Arrangement.spacedBy(14.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+        horizontalArrangement = Arrangement.spacedBy(16.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
         modifier = Modifier.fillMaxSize()
     ) {
         gridItems(groups.entries.sortedBy { it.key.lowercase() }.toList(), key = { it.key }) { (name, list) ->
@@ -995,7 +995,7 @@ private fun GroupTab(
                     .padding(12.dp)
             ) {
                 CoverImage(list.first(), 132.dp)
-                Spacer(Modifier.height(10.dp))
+                Spacer(Modifier.height(12.dp))
                 Text(name, color = Tokens.TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                 Text("${list.size} tracks", color = Tokens.TextMuted, fontSize = 12.sp)
             }
@@ -1100,14 +1100,14 @@ fun PlaylistsTab(
             Modifier
                 .fillMaxWidth()
                 .padding(16.dp)
-                .clip(RoundedCornerShape(28.dp))
+                .clip(Tokens.SheetShape)
                 .background(Tokens.SurfaceHigh)
                 .clickable { creating = true }
-                .padding(horizontal = 18.dp, vertical = 12.dp),
+                .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Icon(Icons.Filled.Add, contentDescription = null, tint = Tokens.TextPrimary, modifier = Modifier.size(20.dp))
-            Spacer(Modifier.width(10.dp))
+            Spacer(Modifier.width(12.dp))
             Text("New playlist", color = Tokens.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
         }
         if (lists.isEmpty()) {
@@ -1123,11 +1123,11 @@ fun PlaylistsTab(
                         Modifier
                             .animateItem()
                             .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 3.dp)
-                            .clip(RoundedCornerShape(14.dp))
+                            .padding(horizontal = 12.dp, vertical = 4.dp)
+                            .clip(Tokens.CardShape)
                             .background(Tokens.Surface)
                             .clickable { openName = pl.name }
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                            .padding(horizontal = 12.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Box(
