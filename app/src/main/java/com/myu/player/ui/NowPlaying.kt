@@ -258,10 +258,10 @@ fun NowPlayingScreen(
                 Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    .padding(horizontal = 24.dp),
+                    .padding(horizontal = 16.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(4.dp))
                 // Continuous disc rotation: the angle is seeded from (and
                 // written back to) PlayerState.discAngle, so it NEVER
                 // restarts from zero — pausing freezes it in place, track
@@ -281,10 +281,19 @@ fun NowPlayingScreen(
                         }
                     }
                 }
-                // Item 1: with lyrics open the cover shrinks SMALL so the
+                // Item 1: with lyrics open the cover shrinks so the
                 // lyrics board gets the room; closed, it claims the space.
+                // v0.3.9: cover goes BIG — closed is responsive-large
+                // (min of width-32 and 42% of screen height, floored at
+                // the old 304dp), open is 176dp instead of the old 104dp
+                // postage stamp.
+                val config = LocalConfiguration.current
+                val closedCoverSize = minOf(
+                    (config.screenWidthDp - 32).dp,
+                    (config.screenHeightDp * 0.42f).dp
+                ).coerceAtLeast(304.dp)
                 val coverSize by androidx.compose.animation.core.animateDpAsState(
-                    targetValue = if (showLyrics) 104.dp else 304.dp,
+                    targetValue = if (showLyrics) 176.dp else closedCoverSize,
                     label = "coverSize"
                 )
                 if (boxMode) {
@@ -320,13 +329,13 @@ fun NowPlayingScreen(
                         )
                     }
                 }
-                Spacer(Modifier.height(if (showLyrics) 10.dp else 18.dp))
+                Spacer(Modifier.height(if (showLyrics) 6.dp else 10.dp))
                 // Item 7: the Disc/Box toggle lives BY THE COVER now — a
                 // labeled pill naming the current style, tap to switch.
                 // (Same control also exists in Settings → Appearance.)
                 Row(
                     Modifier
-                        .height(36.dp)
+                        .height(32.dp)
                         .clip(CircleShape)
                         .background(Color.White.copy(alpha = 0.12f))
                         .clickable {
@@ -350,7 +359,7 @@ fun NowPlayingScreen(
                         fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false
                     )
                 }
-                Spacer(Modifier.height(if (showLyrics) 10.dp else 16.dp))
+                Spacer(Modifier.height(if (showLyrics) 6.dp else 10.dp))
                 Text(
                     track.title, color = Tokens.TextPrimary, fontSize = 22.sp,
                     fontWeight = FontWeight.Bold, maxLines = if (showLyrics) 1 else 2,
@@ -495,7 +504,7 @@ fun NowPlayingScreen(
                         }
                     }
                 }
-                Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(8.dp))
                 // Item 3: one row of equal-weight, fixed-height chips —
                 // nothing stretches, nothing wraps, nothing overflows.
                 Row(
@@ -535,7 +544,7 @@ fun NowPlayingScreen(
                         )
                     }
                 }
-                Spacer(Modifier.height(14.dp))
+                Spacer(Modifier.height(10.dp))
             }
         }
         if (showOutputs) {
