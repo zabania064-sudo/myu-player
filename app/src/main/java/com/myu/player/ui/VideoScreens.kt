@@ -62,6 +62,7 @@ import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -161,7 +162,7 @@ private object LogoCache {
             val bytes = java.net.URL(url).openConnection().apply {
                 connectTimeout = 8000
                 readTimeout = 8000
-                setRequestProperty("User-Agent", "Music/0.4.0 (Myu Player)")
+                setRequestProperty("User-Agent", "Music/0.4.1 (Myu Player)")
             }.getInputStream().use { it.readBytes() }
             VideoThumbs.decodeSampled(bytes)
         } catch (e: Exception) {
@@ -206,6 +207,7 @@ fun VideoHome(
     iptvStore: IptvStore,
     scanVersion: Int,
     scanned: Boolean,
+    refreshKey: Int = 0,
     onSwitchToMusic: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
@@ -308,10 +310,10 @@ fun VideoHome(
         Box(Modifier.weight(1f)) {
             val v = scanVersion
             when (tabs[tab]) {
-                "Videos" -> VideosTab(ui, actions, videoStore, scanned)
-                "Folders" -> VideoFoldersTab(ui, actions, videoStore)
-                "Playlists" -> VideoPlaylistsTab(ui, actions, videoStore)
-                "History" -> HistoryTab(ui, actions, videoStore)
+                "Videos" -> VideosTab(ui, actions, videoStore, scanned, refreshKey)
+                "Folders" -> VideoFoldersTab(ui, actions, videoStore, refreshKey)
+                "Playlists" -> VideoPlaylistsTab(ui, actions, videoStore, refreshKey)
+                "History" -> HistoryTab(ui, actions, videoStore, refreshKey)
                 else -> IptvTab(ui, actions, iptvStore)
             }
         }
@@ -325,7 +327,8 @@ private fun VideosTab(
     ui: VideoUiState,
     actions: VideoActions,
     videoStore: VideoStore,
-    scanned: Boolean
+    scanned: Boolean,
+    refreshKey: Int = 0
 ) {
     var query by remember { mutableStateOf("") }
     var sortMode by remember { mutableStateOf(0) } // 0 title, 1 recent, 2 duration
@@ -412,18 +415,23 @@ private fun VideosTab(
             }
             return
         }
-        LazyColumn(
-            Modifier.fillMaxSize(),
-            state = ui.videosList,
-            contentPadding = PaddingValues(bottom = 16.dp)
-        ) {
-            items(filtered, key = { it.path }) { video ->
-                VideoRow(
-                    video = video,
-                    resumePos = videoStore.resumePos(video.path),
-                    videoStore = videoStore,
-                    onClick = { actions.playVideos(filtered, filtered.indexOf(video)) }
-                )
+        // Keyed on refreshKey (bumped every ON_RESUME): coming back
+        // from the player re-reads resume positions from the store,
+        // so the watched-progress line is current (fix #6).
+        key(refreshKey) {
+            LazyColumn(
+                Modifier.fillMaxSize(),
+                state = ui.videosList,
+                contentPadding = PaddingValues(bottom = 16.dp)
+            ) {
+                items(filtered, key = { it.path }) { video ->
+                    VideoRow(
+                        video = video,
+                        resumePos = videoStore.resumePos(video.path),
+                        videoStore = videoStore,
+                        onClick = { actions.playVideos(filtered, filtered.indexOf(video)) }
+                    )
+                }
             }
         }
     }
@@ -455,20 +463,34 @@ private fun VideoRow(
                     .width(104.dp)
                     .aspectRatio(16f / 9f)
             )
+            // Watched-progress line (fix #6): a thin line along the
+            // thumbnail's bottom edge — faint track across the full
+            // width, solid white for the watched fraction. Hidden for
+            // unwatched videos and for finished ones (>= 95% counts
+            // as finished; the store clears those bookmarks anyway).
             if (resumePos > 0 && video.durationMs > 0) {
-                Box(
-                    Modifier
-                        .width(104.dp)
-                        .aspectRatio(16f / 9f)
-                        .padding(bottom = 0.dp),
-                    contentAlignment = Alignment.BottomStart
-                ) {
+                val frac = resumePos.toFloat() / video.durationMs
+                if (frac < 0.95f) {
                     Box(
                         Modifier
-                            .fillMaxWidth(resumePos.toFloat() / video.durationMs)
-                            .height(3.dp)
-                            .background(Color.White)
-                    )
+                            .width(104.dp)
+                            .aspectRatio(16f / 9f),
+                        contentAlignment = Alignment.BottomStart
+                    ) {
+                        Box(
+                            Modifier
+                                .fillMaxWidth()
+                                .height(3.dp)
+                                .background(Color.White.copy(alpha = 0.18f))
+                        ) {
+                            Box(
+                                Modifier
+                                    .fillMaxWidth(frac.coerceIn(0f, 1f))
+                                    .height(3.dp)
+                                    .background(Color.White)
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -600,7 +622,8 @@ private fun PlaylistPickerDialog(
 private fun VideoFoldersTab(
     ui: VideoUiState,
     actions: VideoActions,
-    videoStore: VideoStore
+    videoStore: VideoStore,
+    refreshKey: Int = 0
 ) {
     val open = ui.openFolder
     if (open != null) {
@@ -628,14 +651,16 @@ private fun VideoFoldersTab(
                     Text("${inFolder.size} videos", color = Tokens.TextMuted, fontSize = 12.sp)
                 }
             }
-            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 16.dp)) {
-                items(inFolder, key = { it.path }) { video ->
-                    VideoRow(
-                        video = video,
-                        resumePos = videoStore.resumePos(video.path),
-                        videoStore = videoStore,
-                        onClick = { actions.playVideos(inFolder, inFolder.indexOf(video)) }
-                    )
+            key(refreshKey) {
+                LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 16.dp)) {
+                    items(inFolder, key = { it.path }) { video ->
+                        VideoRow(
+                            video = video,
+                            resumePos = videoStore.resumePos(video.path),
+                            videoStore = videoStore,
+                            onClick = { actions.playVideos(inFolder, inFolder.indexOf(video)) }
+                        )
+                    }
                 }
             }
         }
@@ -687,7 +712,8 @@ private fun VideoFoldersTab(
 private fun VideoPlaylistsTab(
     ui: VideoUiState,
     actions: VideoActions,
-    videoStore: VideoStore
+    videoStore: VideoStore,
+    refreshKey: Int = 0
 ) {
     val context = LocalContext.current
     var lists by remember { mutableStateOf(videoStore.playlists()) }
@@ -732,14 +758,16 @@ private fun VideoPlaylistsTab(
                     Text("No videos in this playlist yet.", color = Tokens.TextMuted, fontSize = 14.sp)
                 }
             } else {
-                LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 16.dp)) {
-                    items(items, key = { it.path }) { video ->
-                        VideoRow(
-                            video = video,
-                            resumePos = videoStore.resumePos(video.path),
-                            videoStore = videoStore,
-                            onClick = { actions.playVideos(items, items.indexOf(video)) }
-                        )
+                key(refreshKey) {
+                    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 16.dp)) {
+                        items(items, key = { it.path }) { video ->
+                            VideoRow(
+                                video = video,
+                                resumePos = videoStore.resumePos(video.path),
+                                videoStore = videoStore,
+                                onClick = { actions.playVideos(items, items.indexOf(video)) }
+                            )
+                        }
                     }
                 }
             }
@@ -828,9 +856,16 @@ private fun VideoPlaylistsTab(
 private fun HistoryTab(
     ui: VideoUiState,
     actions: VideoActions,
-    videoStore: VideoStore
+    videoStore: VideoStore,
+    refreshKey: Int = 0
 ) {
     var history by remember { mutableStateOf(videoStore.history()) }
+    // Re-read on every return to the app (fix #5): the player writes
+    // history from its own activity, so this tab must not sit on the
+    // snapshot it took when it was first composed.
+    LaunchedEffect(refreshKey) {
+        history = videoStore.history()
+    }
     val context = LocalContext.current
     Column(Modifier.fillMaxSize()) {
         Row(
@@ -1255,7 +1290,7 @@ private fun IptvTab(
                                     val text = java.net.URL(u).openConnection().apply {
                                         connectTimeout = 15000
                                         readTimeout = 30000
-                                        setRequestProperty("User-Agent", "Music/0.4.0 (Myu Player)")
+                                        setRequestProperty("User-Agent", "Music/0.4.1 (Myu Player)")
                                     }.getInputStream().bufferedReader().readText()
                                     M3u.parse(text)
                                 } catch (e: Exception) {
@@ -1296,7 +1331,7 @@ private fun fetchPlaylist(context: android.content.Context, pl: IptvPlaylist): L
             java.net.URL(pl.source).openConnection().apply {
                 connectTimeout = 15000
                 readTimeout = 30000
-                setRequestProperty("User-Agent", "Music/0.4.0 (Myu Player)")
+                setRequestProperty("User-Agent", "Music/0.4.1 (Myu Player)")
             }.getInputStream().bufferedReader().readText()
         }
         M3u.parse(text).ifEmpty { null }

@@ -11,15 +11,19 @@ import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.OpenableColumns
 import android.util.Rational
 import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -54,8 +58,6 @@ import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material3.Icon
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -67,7 +69,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -82,6 +86,7 @@ import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
@@ -91,6 +96,7 @@ import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.common.audio.ChannelMixingAudioProcessor
 import androidx.media3.common.audio.ChannelMixingMatrix
@@ -99,6 +105,7 @@ import androidx.media3.exoplayer.mediacodec.MediaCodecInfo
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.mediacodec.MediaCodecUtil
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
@@ -300,6 +307,35 @@ class VideoPlayerActivity : ComponentActivity() {
     }
 }
 
+/** Applies the persisted subtitle styling (VideoPrefs) to a
+ * PlayerView's subtitle view. Called at creation and on every
+ * recomposition, so style changes made in the in-player subtitle
+ * sheet take effect immediately (fix #4). */
+@OptIn(UnstableApi::class)
+private fun applySubtitleStyle(view: PlayerView, ctx: Context) {
+    view.subtitleView?.let { sv ->
+        val pct = VideoPrefs.subSizePct(ctx)
+        sv.setFractionalTextSize(0.0533f * (pct / 100f))
+        val fg = VideoPrefs.subColor(ctx)
+        val bgOn = VideoPrefs.subBg(ctx)
+        val bg = if (bgOn) 0xA6000000.toInt() else 0
+        val typeface = when (VideoPrefs.subFont(ctx)) {
+            1 -> Typeface.SANS_SERIF
+            2 -> Typeface.SERIF
+            3 -> Typeface.MONOSPACE
+            else -> null
+        }
+        sv.setStyle(
+            CaptionStyleCompat(
+                fg, bg, 0,
+                if (bgOn) CaptionStyleCompat.EDGE_TYPE_NONE
+                else CaptionStyleCompat.EDGE_TYPE_OUTLINE,
+                android.graphics.Color.BLACK, typeface
+            )
+        )
+    }
+}
+
 private data class TrackOption(
     val group: Tracks.Group,
     val index: Int,
@@ -348,13 +384,28 @@ private fun PlayerScreen(
     var dragPreview by remember { mutableStateOf<String?>(null) }
     var scrub by remember { mutableStateOf<Float?>(null) }
     var orientationLocked by remember { mutableStateOf(false) }
+    var bufferedMs by remember { mutableStateOf(0L) }
+    // External tracks attached from inside the player (fix #3).
+    var extSubName by remember { mutableStateOf<String?>(null) }
+    var extAudioName by remember { mutableStateOf<String?>(null) }
+    // Bumped when subtitle styling changes inside the player, so the
+    // PlayerView re-applies the caption style live (fix #4).
+    var subStyleTick by remember { mutableStateOf(0) }
+    // Recoverable-error auto-retry bookkeeping (fix #7).
+    var retryCount by remember { mutableStateOf(0) }
+    var retryNonce by remember { mutableStateOf(0) }
+    var errorPosMs by remember { mutableStateOf(0L) }
+    var errorWasPlaying by remember { mutableStateOf(true) }
 
-    val player = remember {
+    val mediaSourceFactory = remember {
         val httpFactory = DefaultHttpDataSource.Factory()
-            .setUserAgent(userAgent?.ifBlank { null } ?: "Music/0.4.0 (Myu Player)")
+            .setUserAgent(userAgent?.ifBlank { null } ?: "Music/0.4.1 (Myu Player)")
             .setAllowCrossProtocolRedirects(true)
         if (headers.isNotEmpty()) httpFactory.setDefaultRequestProperties(headers)
-        val dataSourceFactory = DefaultDataSource.Factory(context, httpFactory)
+        DefaultMediaSourceFactory(DefaultDataSource.Factory(context, httpFactory))
+    }
+
+    val player = remember {
         val exo = ExoPlayer.Builder(context)
             .setRenderersFactory(
                 VideoRenderersFactory(
@@ -363,8 +414,13 @@ private fun PlayerScreen(
                     VideoPrefs.channelMode(context)
                 )
             )
-            .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
+            .setMediaSourceFactory(mediaSourceFactory)
             .build()
+        // Land seeks on the nearest sync frame instead of forcing the
+        // extractor to resolve an exact position — precise seeks into
+        // downloaded files with sparse/missing seek indexes (WebM/MKV
+        // without cues, partial MP4 indexes) were a source-error path.
+        exo.setSeekParameters(SeekParameters.CLOSEST_SYNC)
         exo.setAudioAttributes(
             AudioAttributes.Builder()
                 .setUsage(C.USAGE_MEDIA)
@@ -387,6 +443,48 @@ private fun PlayerScreen(
     fun isStreamItem(): Boolean =
         urls[index].startsWith("http://") || urls[index].startsWith("https://")
 
+    /**
+     * Every seek in the player goes through here (fix #7): the target
+     * is clamped into [0, duration − 500ms] whenever the duration is
+     * known. v0.4.0 let the seekbar seek to exactly `duration` and let
+     * double-tap seek past the end unclamped; on files whose extractor
+     * can't resolve the end position that surfaced as a fatal
+     * "Source error".
+     */
+    fun clampedSeek(targetMs: Long): Long {
+        val dur = player.duration
+        return if (dur > 0) {
+            targetMs.coerceIn(0, (dur - 500).coerceAtLeast(0))
+        } else {
+            targetMs.coerceAtLeast(0)
+        }
+    }
+
+    fun displayNameOf(uriString: String): String {
+        val uri = Uri.parse(uriString)
+        if (uri.scheme == "content") {
+            try {
+                context.contentResolver.query(
+                    uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null
+                )?.use { c ->
+                    if (c.moveToFirst()) {
+                        val name = c.getString(0)
+                        if (!name.isNullOrBlank()) return name
+                    }
+                }
+            } catch (e: Exception) {
+            }
+            return "External file"
+        }
+        return File(uri.path ?: uriString).name
+    }
+
+    fun subMimeFor(name: String): String = when (name.substringAfterLast('.', "").lowercase()) {
+        "vtt" -> MimeTypes.TEXT_VTT
+        "ass", "ssa" -> MimeTypes.TEXT_SSA
+        else -> MimeTypes.APPLICATION_SUBRIP
+    }
+
     fun saveProgress() {
         try {
         val p = player
@@ -407,7 +505,13 @@ private fun PlayerScreen(
         }
     }
 
-    fun loadItem(i: Int, autoplay: Boolean = true) {
+    fun loadItem(
+        i: Int,
+        autoplay: Boolean = true,
+        seekOverride: Long? = null,
+        fromRetry: Boolean = false
+    ) {
+        if (!fromRetry) retryCount = 0
         index = i
         val url = urls[i]
         val builder = MediaItem.Builder().setUri(Uri.parse(url))
@@ -447,31 +551,123 @@ private fun PlayerScreen(
                     .build()
             )
         }
-        if (subs.isNotEmpty()) builder.setSubtitleConfigurations(subs)
-        player.setMediaItem(builder.build())
-        player.prepare()
-        if (resumeEnabled) {
-            val saved = store.resumePos(url)
-            if (saved > 0) player.seekTo(saved)
+        // External subtitle the user attached to this video earlier
+        // (fix #3) — re-attached automatically on every open.
+        val extSubUri = store.extTrack(url, "sub")
+        extSubName = extSubUri?.let { displayNameOf(it) }
+        if (!extSubUri.isNullOrBlank()) {
+            subs.add(
+                MediaItem.SubtitleConfiguration.Builder(Uri.parse(extSubUri))
+                    .setMimeType(subMimeFor(extSubName ?: ""))
+                    .setLanguage("und")
+                    .setLabel(extSubName ?: "External subtitle")
+                    .build()
+            )
         }
+        if (subs.isNotEmpty()) builder.setSubtitleConfigurations(subs)
+        val item = builder.build()
+        // External audio (fix #3): merge a second source carrying the
+        // chosen audio file alongside the video source, in sync. It
+        // shows up in the Audio sheet as an extra audio track.
+        val extAudioUri = store.extTrack(url, "audio")
+        extAudioName = extAudioUri?.let { displayNameOf(it) }
+        var merged = false
+        if (!extAudioUri.isNullOrBlank()) {
+            try {
+                val videoSource = mediaSourceFactory.createMediaSource(item)
+                val audioSource = mediaSourceFactory.createMediaSource(
+                    MediaItem.fromUri(Uri.parse(extAudioUri))
+                )
+                player.setMediaSource(MergingMediaSource(videoSource, audioSource))
+                merged = true
+            } catch (e: Exception) {
+                merged = false
+            }
+        }
+        if (!merged) player.setMediaItem(item)
+        player.prepare()
+        val startAt = seekOverride ?: if (resumeEnabled) store.resumePos(url) else 0L
+        // Direct seek, NOT clampedSeek: at this point player.duration
+        // still describes the PREVIOUS item (the new one isn't ready),
+        // so clamping could truncate a valid resume point. ExoPlayer
+        // resolves the pending seek against the real duration itself.
+        if (startAt > 0) player.seekTo(startAt)
         player.playWhenReady = autoplay
         errorText = null
+        // History is written the moment an item loads (fix #5) and
+        // kept fresh by saveProgress() on pause/exit/completion.
         store.addHistory(
             HistoryEntry(
                 key = url,
                 title = titles.getOrNull(i) ?: url,
                 subtitle = sublines.getOrNull(i) ?: "",
                 ts = System.currentTimeMillis(),
-                posMs = if (resumeEnabled) store.resumePos(url) else 0L,
+                posMs = startAt,
                 durMs = 0L,
                 isStream = url.startsWith("http")
             )
         )
     }
 
+    /** Rebuild the current item in place (after attaching/removing an
+     * external track), keeping the position and play state. */
+    fun reloadCurrent() {
+        val pos = player.currentPosition.coerceAtLeast(0)
+        val wasPlaying = player.playWhenReady
+        loadItem(index, autoplay = wasPlaying, seekOverride = pos)
+    }
+
+    // "Add subtitle / audio file…" pickers (fix #3). The association
+    // is persisted per video, so it re-attaches on the next open.
+    val subPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            try {
+                context.contentResolver.takePersistableUriPermission(
+                    uri, Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            } catch (e: Exception) {
+            }
+            store.setExtTrack(key(), "sub", uri.toString())
+            showSubs = false
+            reloadCurrent()
+        }
+    }
+    val audioPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            try {
+                context.contentResolver.takePersistableUriPermission(
+                    uri, Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            } catch (e: Exception) {
+            }
+            store.setExtTrack(key(), "audio", uri.toString())
+            showAudio = false
+            reloadCurrent()
+        }
+    }
+
     LaunchedEffect(Unit) {
         onPlayerReady(player)
         loadItem(startIndex)
+    }
+
+    // Auto-recovery for transient source errors (fix #7): rebuild the
+    // item and seek back to where playback died, a few times, before
+    // giving up and showing the error overlay.
+    LaunchedEffect(retryNonce) {
+        if (retryNonce > 0) {
+            delay(500)
+            loadItem(
+                index,
+                autoplay = errorWasPlaying,
+                seekOverride = errorPosMs,
+                fromRetry = true
+            )
+        }
     }
 
     DisposableEffect(player) {
@@ -483,8 +679,28 @@ private fun PlayerScreen(
                 }
             }
 
-            override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
-                errorText = error.message ?: "Playback error"
+            override fun onPlayerError(error: PlaybackException) {
+                // Fix #7: a "Source error" (IO class) is usually
+                // TRANSIENT — a seek landing where the extractor
+                // stumbles, a stream hiccup — and other players
+                // recover silently. Rebuild + seek back a few times;
+                // only genuinely unrecoverable errors (or a 4th
+                // failure) reach the fatal overlay.
+                val code = error.errorCode
+                val recoverable = code == PlaybackException.ERROR_CODE_UNSPECIFIED ||
+                    code == PlaybackException.ERROR_CODE_IO_UNSPECIFIED ||
+                    code in 2000..2999
+                if (recoverable && retryCount < 3) {
+                    retryCount++
+                    // After an error the player may report position 0;
+                    // the polling loop's last position is the reliable
+                    // "where it died" point to resume from.
+                    errorPosMs = maxOf(player.currentPosition.coerceAtLeast(0), positionMs)
+                    errorWasPlaying = player.playWhenReady
+                    retryNonce++
+                } else {
+                    errorText = error.message ?: "Playback error"
+                }
             }
         }
         player.addListener(listener)
@@ -501,7 +717,13 @@ private fun PlayerScreen(
             isPlaying = player.isPlaying
             if (scrub == null) positionMs = player.currentPosition.coerceAtLeast(0)
             durationMs = if (player.duration > 0) player.duration else 0L
+            bufferedMs = player.bufferedPosition.coerceAtLeast(0)
             val pos = player.currentPosition
+            // Playback is progressing well past the error point: the
+            // recovery worked, so re-arm the retry budget.
+            if (retryCount > 0 && player.isPlaying && pos > errorPosMs + 2_000) {
+                retryCount = 0
+            }
             if (player.isPlaying && kotlin.math.abs(pos - lastSaved) > 5_000) {
                 lastSaved = pos
                 saveProgress()
@@ -533,37 +755,23 @@ private fun PlayerScreen(
         else -> AspectRatioFrameLayout.RESIZE_MODE_FIT
     }
 
+    // Reading this state here means a subtitle-style change made in
+    // the in-player sheet recomposes this screen and the AndroidView
+    // update below re-applies the style without leaving the player.
+    val styleTickSnapshot = subStyleTick
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         AndroidView(
             factory = { ctx ->
                 PlayerView(ctx).apply {
                     useController = false
                     this.player = player
-                    subtitleView?.let { sv ->
-                        val pct = VideoPrefs.subSizePct(ctx)
-                        sv.setFractionalTextSize(0.0533f * (pct / 100f))
-                        val fg = VideoPrefs.subColor(ctx)
-                        val bg = if (VideoPrefs.subBg(ctx)) 0xA6000000.toInt() else 0
-                        val typeface = when (VideoPrefs.subFont(ctx)) {
-                            1 -> Typeface.SANS_SERIF
-                            2 -> Typeface.SERIF
-                            3 -> Typeface.MONOSPACE
-                            else -> null
-                        }
-                        sv.setStyle(
-                            CaptionStyleCompat(
-                                fg, bg, 0,
-                                if (VideoPrefs.subBg(ctx)) CaptionStyleCompat.EDGE_TYPE_NONE
-                                else CaptionStyleCompat.EDGE_TYPE_OUTLINE,
-                                android.graphics.Color.BLACK, typeface
-                            )
-                        )
-                    }
+                    applySubtitleStyle(this, ctx)
                 }
             },
             update = { view ->
                 view.player = player
                 view.resizeMode = resizeMode
+                applySubtitleStyle(view, context)
             },
             modifier = Modifier.fillMaxSize()
         )
@@ -584,13 +792,15 @@ private fun PlayerScreen(
                                 when {
                                     offset.x < third -> {
                                         player.seekTo(
-                                            (player.currentPosition - dtSeconds * 1000L).coerceAtLeast(0)
+                                            clampedSeek(player.currentPosition - dtSeconds * 1000L)
                                         )
                                         seekFlash = "−${dtSeconds}s"
                                         seekFlashSide = -1
                                     }
                                     offset.x > third * 2 -> {
-                                        player.seekTo(player.currentPosition + dtSeconds * 1000L)
+                                        player.seekTo(
+                                            clampedSeek(player.currentPosition + dtSeconds * 1000L)
+                                        )
                                         seekFlash = "+${dtSeconds}s"
                                         seekFlashSide = 1
                                     }
@@ -623,7 +833,7 @@ private fun PlayerScreen(
                                     durationMs > 0 && kotlin.math.abs(accumX) > 24f
                                 ) {
                                     val deltaMs = (accumX / size.width * durationMs * 0.5f).toLong()
-                                    player.seekTo((startPos + deltaMs).coerceIn(0, durationMs))
+                                    player.seekTo(clampedSeek(startPos + deltaMs))
                                 }
                                 dragPreview = null
                                 verticalMode = 0
@@ -812,45 +1022,19 @@ private fun PlayerScreen(
                             }
                         }
 
-                        // Bottom controls + seekbar.
+                        // Bottom area (fixes #1 + #2), modelled on the
+                        // AniTail reference: a clean control row —
+                        // left cluster lock / orientation / speed,
+                        // right cluster skip pill / PiP / aspect with
+                        // the +XXs pill right-aligned — and BELOW it
+                        // the seekbar row with a simple thin track.
+                        // Nothing overlaps the seekbar or the centre
+                        // transport buttons.
                         Column(
                             Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 14.dp, vertical = 6.dp)
                         ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(
-                                    formatTime((scrub?.times(durationMs.toFloat())?.toLong()) ?: positionMs),
-                                    color = Color.White, fontSize = 13.sp
-                                )
-                                Spacer(Modifier.width(10.dp))
-                                Slider(
-                                    value = scrub
-                                        ?: if (durationMs > 0) positionMs.toFloat() / durationMs else 0f,
-                                    onValueChange = { scrub = it },
-                                    onValueChangeFinished = {
-                                        scrub?.let { player.seekTo((it * durationMs).toLong()) }
-                                        scrub = null
-                                    },
-                                    colors = SliderDefaults.colors(
-                                        thumbColor = Color.White,
-                                        activeTrackColor = Color.White,
-                                        inactiveTrackColor = Color.White.copy(alpha = 0.25f)
-                                    ),
-                                    modifier = Modifier.weight(1f)
-                                )
-                                Spacer(Modifier.width(10.dp))
-                                Text(
-                                    if (showRemaining) {
-                                        val rem = (durationMs - positionMs).coerceAtLeast(0)
-                                        "−" + formatTime(rem)
-                                    } else {
-                                        formatTime(durationMs)
-                                    },
-                                    color = Color.White, fontSize = 13.sp,
-                                    modifier = Modifier.clickable { showRemaining = !showRemaining }
-                                )
-                            }
                             Row(
                                 Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically
@@ -887,14 +1071,17 @@ private fun PlayerScreen(
                                     )
                                 }
                                 Spacer(Modifier.weight(1f))
-                                // Custom skip pill (+XXs).
+                                // Custom skip pill (+XXs) — right cluster,
+                                // just above the seekbar, per the reference.
                                 Box(
                                     Modifier
                                         .height(44.dp)
                                         .clip(CircleShape)
                                         .background(Color.White)
                                         .clickableScale {
-                                            player.seekTo(player.currentPosition + skipSeconds * 1000L)
+                                            player.seekTo(
+                                                clampedSeek(player.currentPosition + skipSeconds * 1000L)
+                                            )
                                         }
                                         .padding(horizontal = 16.dp),
                                     contentAlignment = Alignment.Center
@@ -904,7 +1091,6 @@ private fun PlayerScreen(
                                         fontSize = 14.sp, fontWeight = FontWeight.Bold
                                     )
                                 }
-                                Spacer(Modifier.weight(1f))
                                 PlayerIconButton(Icons.Filled.PictureInPictureAlt, "Picture in picture") {
                                     onEnterPip()
                                 }
@@ -924,6 +1110,42 @@ private fun PlayerScreen(
                                     )
                                 }
                             }
+                            // Seekbar row: elapsed | thin track | total⇄remaining.
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    formatTime((scrub?.times(durationMs.toFloat())?.toLong()) ?: positionMs),
+                                    color = Color.White, fontSize = 13.sp
+                                )
+                                Spacer(Modifier.width(10.dp))
+                                ThinSeekBar(
+                                    fraction = if (durationMs > 0) {
+                                        positionMs.toFloat() / durationMs
+                                    } else 0f,
+                                    bufferedFraction = if (durationMs > 0) {
+                                        bufferedMs.toFloat() / durationMs
+                                    } else 0f,
+                                    onScrub = { scrub = it },
+                                    onSeek = { f ->
+                                        if (durationMs > 0) {
+                                            player.seekTo(clampedSeek((f * durationMs).toLong()))
+                                        }
+                                        scrub = null
+                                    },
+                                    onScrubCancel = { scrub = null },
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Spacer(Modifier.width(10.dp))
+                                Text(
+                                    if (showRemaining) {
+                                        val rem = (durationMs - positionMs).coerceAtLeast(0)
+                                        "−" + formatTime(rem)
+                                    } else {
+                                        formatTime(durationMs)
+                                    },
+                                    color = Color.White, fontSize = 13.sp,
+                                    modifier = Modifier.clickable { showRemaining = !showRemaining }
+                                )
+                            }
                         }
                     }
                 }
@@ -937,6 +1159,18 @@ private fun PlayerScreen(
             player = player,
             trackType = C.TRACK_TYPE_TEXT,
             allowOff = true,
+            extFileLabel = extSubName,
+            addFileLabel = "Add subtitle file…",
+            onAddFile = { subPicker.launch(arrayOf("*/*")) },
+            onRemoveFile = if (extSubName != null) {
+                {
+                    store.setExtTrack(key(), "sub", null)
+                    showSubs = false
+                    reloadCurrent()
+                }
+            } else null,
+            showSubSettings = true,
+            onSubStyleChanged = { subStyleTick++ },
             onDismiss = { showSubs = false }
         )
     }
@@ -946,6 +1180,16 @@ private fun PlayerScreen(
             player = player,
             trackType = C.TRACK_TYPE_AUDIO,
             allowOff = false,
+            extFileLabel = extAudioName,
+            addFileLabel = "Add audio file…",
+            onAddFile = { audioPicker.launch(arrayOf("*/*")) },
+            onRemoveFile = if (extAudioName != null) {
+                {
+                    store.setExtTrack(key(), "audio", null)
+                    showAudio = false
+                    reloadCurrent()
+                }
+            } else null,
             onDismiss = { showAudio = false }
         )
     }
@@ -990,6 +1234,89 @@ private fun PlayerScreen(
     }
 }
 
+/**
+ * Simple thin seekbar (fix #2), like the AniTail reference: a ~3dp
+ * track, small thumb, played portion solid white, buffered portion a
+ * subtle lighter line ahead of it. Seeks fire on drag END (with the
+ * position label previewing during the drag) — never continuously
+ * during the drag (fix #7). A tap is just a zero-distance drag, so it
+ * seeks on release too. The touch target is 28dp tall even though
+ * the drawn track is thin.
+ */
+@Composable
+private fun ThinSeekBar(
+    fraction: Float,
+    bufferedFraction: Float,
+    onScrub: (Float) -> Unit,
+    onSeek: (Float) -> Unit,
+    onScrubCancel: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var dragging by remember { mutableStateOf(false) }
+    var dragFraction by remember { mutableStateOf(0f) }
+    val shown = if (dragging) dragFraction else fraction
+    Box(
+        modifier
+            .height(28.dp)
+            .pointerInput(Unit) {
+                detectDragGestures(
+                    onDragStart = { offset ->
+                        dragging = true
+                        dragFraction = (offset.x / size.width).coerceIn(0f, 1f)
+                        onScrub(dragFraction)
+                    },
+                    onDrag = { change, _ ->
+                        dragFraction = (change.position.x / size.width).coerceIn(0f, 1f)
+                        onScrub(dragFraction)
+                    },
+                    onDragEnd = {
+                        dragging = false
+                        onSeek(dragFraction)
+                    },
+                    onDragCancel = {
+                        dragging = false
+                        onScrubCancel()
+                    }
+                )
+            },
+        contentAlignment = Alignment.Center
+    ) {
+        Canvas(Modifier.fillMaxWidth().height(14.dp)) {
+            val trackH = 3.dp.toPx()
+            val cy = size.height / 2
+            val played = (size.width * shown.coerceIn(0f, 1f)).coerceIn(0f, size.width)
+            // Base track.
+            drawLine(
+                Color.White.copy(alpha = 0.25f),
+                Offset(0f, cy), Offset(size.width, cy), trackH, StrokeCap.Round
+            )
+            // Buffered portion — subtle lighter line (only meaningful
+            // for streams; local files buffer ~instantly).
+            val buffered = (size.width * bufferedFraction.coerceIn(0f, 1f))
+                .coerceIn(played, size.width)
+            if (buffered > played) {
+                drawLine(
+                    Color.White.copy(alpha = 0.45f),
+                    Offset(played, cy), Offset(buffered, cy), trackH, StrokeCap.Round
+                )
+            }
+            // Played portion, solid.
+            if (played > 0f) {
+                drawLine(
+                    Color.White,
+                    Offset(0f, cy), Offset(played, cy), trackH, StrokeCap.Round
+                )
+            }
+            // Small thumb.
+            drawCircle(
+                Color.White,
+                radius = if (dragging) 7.dp.toPx() else 5.dp.toPx(),
+                center = Offset(played, cy)
+            )
+        }
+    }
+}
+
 @Composable
 private fun PlayerIconButton(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
@@ -1021,8 +1348,15 @@ private fun TrackSheet(
     player: ExoPlayer,
     trackType: Int,
     allowOff: Boolean,
+    extFileLabel: String? = null,
+    addFileLabel: String? = null,
+    onAddFile: (() -> Unit)? = null,
+    onRemoveFile: (() -> Unit)? = null,
+    showSubSettings: Boolean = false,
+    onSubStyleChanged: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
+    val context = LocalContext.current
     var tick by remember { mutableStateOf(0) }
     val options = remember(tick) {
         val out = mutableListOf<TrackOption>()
@@ -1079,11 +1413,131 @@ private fun TrackSheet(
                     tick++
                 }
             }
+            // External file attached from inside the player (fix #3).
+            if (extFileLabel != null) {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "Attached file: $extFileLabel",
+                    color = Tokens.TextSecondary, fontSize = 13.sp,
+                    modifier = Modifier.padding(vertical = 6.dp, horizontal = 6.dp)
+                )
+                if (onRemoveFile != null) {
+                    SheetActionRow("Remove attached file") { onRemoveFile() }
+                }
+            }
+            if (onAddFile != null && addFileLabel != null) {
+                SheetActionRow(addFileLabel) { onAddFile() }
+            }
+            // Subtitle styling without leaving the player (fix #4) —
+            // same persisted prefs as Video Settings.
+            if (showSubSettings) {
+                Spacer(Modifier.height(14.dp))
+                Text(
+                    "Subtitle settings", color = Tokens.TextPrimary,
+                    fontSize = 15.sp, fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 6.dp)
+                )
+                Text(
+                    "Text size", color = Tokens.TextSecondary, fontSize = 13.sp,
+                    modifier = Modifier.padding(top = 10.dp, bottom = 6.dp, start = 6.dp, end = 6.dp)
+                )
+                val sizes = listOf(50, 75, 100, 125, 150, 200)
+                SheetChipRow(
+                    options = sizes.map { "$it%" },
+                    selected = sizes.indexOf(VideoPrefs.subSizePct(context)),
+                    onPick = { i ->
+                        VideoPrefs.putInt(context, "sub_size_pct", sizes[i])
+                        tick++
+                        onSubStyleChanged()
+                    }
+                )
+                Text(
+                    "Text colour", color = Tokens.TextSecondary, fontSize = 13.sp,
+                    modifier = Modifier.padding(top = 10.dp, bottom = 6.dp, start = 6.dp, end = 6.dp)
+                )
+                val colors = listOf(
+                    0xFFFFFFFF.toInt() to "White",
+                    0xFFFFFF00.toInt() to "Yellow",
+                    0xFF00FFFF.toInt() to "Cyan",
+                    0xFF000000.toInt() to "Black"
+                )
+                SheetChipRow(
+                    options = colors.map { it.second },
+                    selected = colors.indexOfFirst { it.first == VideoPrefs.subColor(context) },
+                    onPick = { i ->
+                        VideoPrefs.putInt(context, "sub_color", colors[i].first)
+                        tick++
+                        onSubStyleChanged()
+                    }
+                )
+                Spacer(Modifier.height(6.dp))
+                TrackRowItem("Background behind subtitles", VideoPrefs.subBg(context)) {
+                    VideoPrefs.putBool(context, "sub_bg", !VideoPrefs.subBg(context))
+                    tick++
+                    onSubStyleChanged()
+                }
+                Text(
+                    "Font", color = Tokens.TextSecondary, fontSize = 13.sp,
+                    modifier = Modifier.padding(top = 6.dp, bottom = 6.dp, start = 6.dp, end = 6.dp)
+                )
+                SheetChipRow(
+                    options = listOf("Default", "Sans", "Serif", "Mono"),
+                    selected = VideoPrefs.subFont(context),
+                    onPick = { i ->
+                        VideoPrefs.putInt(context, "sub_font", i)
+                        tick++
+                        onSubStyleChanged()
+                    }
+                )
+            }
             Spacer(Modifier.height(6.dp))
             Text(
                 "Close", color = Tokens.TextSecondary, fontSize = 14.sp,
                 modifier = Modifier.clickable { onDismiss() }.padding(6.dp)
             )
+        }
+    }
+}
+
+@Composable
+private fun SheetActionRow(label: String, onClick: () -> Unit) {
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(Tokens.SurfaceHighest)
+            .clickable { onClick() }
+            .padding(vertical = 12.dp, horizontal = 12.dp)
+    ) {
+        Text(label, color = Tokens.TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+    }
+    Spacer(Modifier.height(8.dp))
+}
+
+@Composable
+private fun SheetChipRow(options: List<String>, selected: Int, onPick: (Int) -> Unit) {
+    Row(
+        Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        options.forEachIndexed { i, label ->
+            val isSel = i == selected
+            Box(
+                Modifier
+                    .weight(1f)
+                    .height(38.dp)
+                    .clip(CircleShape)
+                    .background(if (isSel) Tokens.TextPrimary else Tokens.SurfaceHighest)
+                    .clickable { onPick(i) },
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    label,
+                    color = if (isSel) Tokens.Bg else Tokens.TextSecondary,
+                    fontSize = 12.sp, fontWeight = FontWeight.Medium,
+                    maxLines = 1, softWrap = false
+                )
+            }
         }
     }
 }

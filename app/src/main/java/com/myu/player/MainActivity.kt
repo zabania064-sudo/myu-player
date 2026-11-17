@@ -571,6 +571,10 @@ fun MusicApp() {
                     iptvStore = iptvStore,
                     scanVersion = videoScanVersion,
                     scanned = videoScanned,
+                    // Bumped on every ON_RESUME: returning from the
+                    // player refreshes History + resume lines (the
+                    // player writes them from its own activity).
+                    refreshKey = resumeTick,
                     onSwitchToMusic = { switchMode("music") },
                     onOpenSettings = { videoScreen = "settings" }
                 )

@@ -243,63 +243,136 @@ data class VideoPlaylist(val name: String, val paths: MutableList<String>)
 
 class VideoStore(context: Context) {
     private val file = File(context.filesDir, "video_data.json")
-    private val root: JSONObject = if (file.exists()) {
-        try { JSONObject(file.readText()) } catch (e: Exception) { JSONObject() }
-    } else JSONObject()
+    private var root: JSONObject = loadFromDisk()
+    private var diskStamp: String = stamp()
+
+    private fun loadFromDisk(): JSONObject =
+        if (file.exists()) {
+            try { JSONObject(file.readText()) } catch (e: Exception) { JSONObject() }
+        } else JSONObject()
+
+    private fun stamp(): String =
+        if (file.exists()) "${file.lastModified()}:${file.length()}" else ""
+
+    /**
+     * Several components hold their OWN VideoStore instance over the
+     * same file: MainActivity creates one at startup and keeps it for
+     * the process lifetime, the player activity creates another. The
+     * v0.4.0 bug: each instance parsed the file ONCE at construction
+     * and never looked again, so the History tab read MainActivity's
+     * startup snapshot ("0 watched" forever, resume lines never
+     * appeared) — and any write from the stale instance overwrote the
+     * file with that snapshot, wiping what the player had saved.
+     * Fix: re-read the file whenever it changed on disk, before every
+     * read AND every write, so instances merge instead of clobbering.
+     */
+    private fun refresh() {
+        val s = stamp()
+        if (s != diskStamp) {
+            root = loadFromDisk()
+            diskStamp = s
+        }
+    }
 
     private fun save() {
-        try { file.writeText(root.toString()) } catch (e: Exception) { }
+        try {
+            file.writeText(root.toString())
+            diskStamp = stamp()
+        } catch (e: Exception) { }
     }
 
     // Resume positions, keyed by file path or stream URL.
     fun resumePos(key: String): Long {
-        val o = root.optJSONObject("resume") ?: return 0L
-        return o.optLong(key, 0L)
+        synchronized(LOCK) {
+            refresh()
+            val o = root.optJSONObject("resume") ?: return 0L
+            return o.optLong(key, 0L)
+        }
     }
 
     fun setResume(key: String, posMs: Long, durMs: Long) {
-        val o = root.optJSONObject("resume") ?: JSONObject().also { root.put("resume", it) }
-        // Near the end (or basically unwatched) = no bookmark.
-        if (posMs < 5_000 || (durMs > 0 && posMs > durMs - 10_000)) {
-            o.remove(key)
-        } else {
-            o.put(key, posMs)
+        synchronized(LOCK) {
+            refresh()
+            val o = root.optJSONObject("resume") ?: JSONObject().also { root.put("resume", it) }
+            // Basically unwatched = no bookmark. Finished — under 5s
+            // left, or past 95% — also clears the bookmark, so the
+            // video starts fresh next time and lists draw no line.
+            val finished = durMs > 0 && (durMs - posMs < 5_000 || posMs > durMs * 0.95)
+            if (posMs < 5_000 || finished) {
+                o.remove(key)
+            } else {
+                o.put(key, posMs)
+            }
+            save()
         }
-        save()
     }
 
     fun clearResume() {
-        root.remove("resume")
-        save()
+        synchronized(LOCK) {
+            refresh()
+            root.remove("resume")
+            save()
+        }
+    }
+
+    // External subtitle/audio files the user attached to a video from
+    // inside the player, keyed by video path/URL. Values are
+    // content:// URI strings (persistable grant taken at pick time).
+    // kind is "sub" or "audio".
+    fun extTrack(key: String, kind: String): String? {
+        synchronized(LOCK) {
+            refresh()
+            val all = root.optJSONObject("exttracks") ?: return null
+            val o = all.optJSONObject(key) ?: return null
+            return o.optString(kind).ifBlank { null }
+        }
+    }
+
+    fun setExtTrack(key: String, kind: String, uri: String?) {
+        synchronized(LOCK) {
+            refresh()
+            val all = root.optJSONObject("exttracks")
+                ?: JSONObject().also { root.put("exttracks", it) }
+            val o = all.optJSONObject(key) ?: JSONObject().also { all.put(key, it) }
+            if (uri.isNullOrBlank()) o.remove(kind) else o.put(kind, uri)
+            if (o.length() == 0) all.remove(key)
+            save()
+        }
     }
 
     fun history(): List<HistoryEntry> {
-        val arr = root.optJSONArray("history") ?: return emptyList()
-        val out = mutableListOf<HistoryEntry>()
-        for (i in 0 until arr.length()) {
-            val o = arr.optJSONObject(i) ?: continue
-            out.add(
-                HistoryEntry(
-                    key = o.optString("key"),
-                    title = o.optString("title"),
-                    subtitle = o.optString("subtitle"),
-                    ts = o.optLong("ts"),
-                    posMs = o.optLong("pos"),
-                    durMs = o.optLong("dur"),
-                    isStream = o.optBoolean("stream")
+        synchronized(LOCK) {
+            refresh()
+            val arr = root.optJSONArray("history") ?: return emptyList()
+            val out = mutableListOf<HistoryEntry>()
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                out.add(
+                    HistoryEntry(
+                        key = o.optString("key"),
+                        title = o.optString("title"),
+                        subtitle = o.optString("subtitle"),
+                        ts = o.optLong("ts"),
+                        posMs = o.optLong("pos"),
+                        durMs = o.optLong("dur"),
+                        isStream = o.optBoolean("stream")
+                    )
                 )
-            )
+            }
+            return out
         }
-        return out
     }
 
     fun addHistory(e: HistoryEntry) {
-        val kept = history().filter { it.key != e.key }.take(99)
-        val arr = JSONArray()
-        arr.put(entryJson(e))
-        for (h in kept) arr.put(entryJson(h))
-        root.put("history", arr)
-        save()
+        synchronized(LOCK) {
+            refresh()
+            val kept = history().filter { it.key != e.key }.take(99)
+            val arr = JSONArray()
+            arr.put(entryJson(e))
+            for (h in kept) arr.put(entryJson(h))
+            root.put("history", arr)
+            save()
+        }
     }
 
     private fun entryJson(e: HistoryEntry): JSONObject = JSONObject()
@@ -307,30 +380,44 @@ class VideoStore(context: Context) {
         .put("ts", e.ts).put("pos", e.posMs).put("dur", e.durMs).put("stream", e.isStream)
 
     fun clearHistory() {
-        root.remove("history")
-        save()
+        synchronized(LOCK) {
+            refresh()
+            root.remove("history")
+            save()
+        }
     }
 
     fun playlists(): List<VideoPlaylist> {
-        val arr = root.optJSONArray("playlists") ?: return emptyList()
-        val out = mutableListOf<VideoPlaylist>()
-        for (i in 0 until arr.length()) {
-            val o = arr.optJSONObject(i) ?: continue
-            val paths = mutableListOf<String>()
-            val pa = o.optJSONArray("paths") ?: JSONArray()
-            for (j in 0 until pa.length()) paths.add(pa.getString(j))
-            out.add(VideoPlaylist(o.optString("name"), paths))
+        synchronized(LOCK) {
+            refresh()
+            val arr = root.optJSONArray("playlists") ?: return emptyList()
+            val out = mutableListOf<VideoPlaylist>()
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val paths = mutableListOf<String>()
+                val pa = o.optJSONArray("paths") ?: JSONArray()
+                for (j in 0 until pa.length()) paths.add(pa.getString(j))
+                out.add(VideoPlaylist(o.optString("name"), paths))
+            }
+            return out
         }
-        return out
     }
 
     fun setPlaylists(lists: List<VideoPlaylist>) {
-        val arr = JSONArray()
-        for (pl in lists) {
-            arr.put(JSONObject().put("name", pl.name).put("paths", JSONArray(pl.paths.toList())))
+        synchronized(LOCK) {
+            refresh()
+            val arr = JSONArray()
+            for (pl in lists) {
+                arr.put(JSONObject().put("name", pl.name).put("paths", JSONArray(pl.paths.toList())))
+            }
+            root.put("playlists", arr)
+            save()
         }
-        root.put("playlists", arr)
-        save()
+    }
+
+    companion object {
+        // One lock for every instance in the process (see refresh()).
+        private val LOCK = Any()
     }
 }
 
