@@ -45,6 +45,9 @@ object VideoPrefs {
     fun defaultAspect(c: Context) = p(c).getInt("default_aspect", 0)
     fun swipeSeek(c: Context) = p(c).getBoolean("swipe_seek", true)
     fun swipeBrightVol(c: Context) = p(c).getBoolean("swipe_brightvol", true)
+    /** Orientation lock, persisted across videos and sessions (v0.4.4). */
+    fun orientationLocked(c: Context) = p(c).getBoolean("orientation_locked", false)
+    fun setOrientationLocked(c: Context, v: Boolean) = putBool(c, "orientation_locked", v)
     fun hwDecoder(c: Context) = p(c).getBoolean("hw_decoder", true)
     /** Subtitle text size as a percentage of the standard size. */
     fun subSizePct(c: Context) = p(c).getInt("sub_size_pct", 100)

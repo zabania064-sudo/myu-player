@@ -13,6 +13,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -186,6 +187,28 @@ fun NowPlayingScreen(
         )
     }
 
+    // v0.4.4: horizontal swipe ON THE COVER changes track — left is
+    // next, right is previous, the standard player move. It lives in
+    // its own pointerInput with a horizontal-only detector, so it runs
+    // alongside the vertical dismiss drag without fighting it: the
+    // dismiss detector only ever locks onto vertical movement, this
+    // one only onto horizontal. Attached to the cover only — the seek
+    // slider, lyrics panel and control rows stay swipe-free.
+    val coverSwipe = Modifier.pointerInput(Unit) {
+        var totalX = 0f
+        detectHorizontalDragGestures(
+            onDragStart = { totalX = 0f },
+            onDragEnd = {
+                val threshold = 72.dp.toPx()
+                if (totalX <= -threshold) actions.next()
+                else if (totalX >= threshold) actions.prev()
+                totalX = 0f
+            },
+            onDragCancel = { totalX = 0f },
+            onHorizontalDrag = { _, dragAmount -> totalX += dragAmount }
+        )
+    }
+
     Box(
         Modifier
             .fillMaxSize()
@@ -288,10 +311,17 @@ fun NowPlayingScreen(
                 // the old 304dp), open is 176dp instead of the old 104dp
                 // postage stamp.
                 val config = LocalConfiguration.current
+                // v0.4.4: on short screens (a phone in landscape is only
+                // ~360dp tall) the 304dp floor below would push the
+                // controls off the bottom of this non-scrolling column.
+                // Short screens get a 160dp floor so the 42%-of-height
+                // share governs and everything fits; portrait keeps the
+                // v0.3.9 big-cover floor untouched.
+                val coverFloor = if (config.screenHeightDp < 500) 160.dp else 304.dp
                 val closedCoverSize = minOf(
                     (config.screenWidthDp - 32).dp,
                     (config.screenHeightDp * 0.42f).dp
-                ).coerceAtLeast(304.dp)
+                ).coerceAtLeast(coverFloor)
                 val coverSize by androidx.compose.animation.core.animateDpAsState(
                     targetValue = if (showLyrics) 176.dp else closedCoverSize,
                     label = "coverSize"
@@ -302,6 +332,7 @@ fun NowPlayingScreen(
                         modifier = Modifier
                             .clip(Tokens.SheetShape)
                             .then(dismissDrag)
+                            .then(coverSwipe)
                     )
                 } else {
                     Box(
@@ -310,7 +341,8 @@ fun NowPlayingScreen(
                             .clip(CircleShape)
                             .background(Tokens.Surface)
                             .border(2.dp, Color.White.copy(alpha = 0.25f), CircleShape)
-                            .then(dismissDrag),
+                            .then(dismissDrag)
+                            .then(coverSwipe),
                         contentAlignment = Alignment.Center
                     ) {
                         CoverImage(

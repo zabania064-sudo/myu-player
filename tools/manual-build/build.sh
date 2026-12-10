@@ -60,7 +60,7 @@ cp "$PROJ/AndroidManifest.xml" "$W/AndroidManifest.xml"  # player manifest carri
 grep package "$W/AndroidManifest.xml" | head -1
 "$BT/aapt2" link -o "$W/base.apk" -I "$AJAR" --manifest "$W/AndroidManifest.xml" \
   --java "$W/gen" --extra-packages "$PKGS" \
-  --min-sdk-version 29 --target-sdk-version 35 --version-code 16 --version-name 0.4.3 \
+  --min-sdk-version 29 --target-sdk-version 35 --version-code 17 --version-name 0.4.4 \
   --output-text-symbols "$W/symbols.txt" \
   "$W"/res-compiled/*.zip || exit 1
 echo "base.apk: $(du -h "$W/base.apk" | cut -f1); R files: $(find "$W/gen" -name 'R.java' | wc -l)"

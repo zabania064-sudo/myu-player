@@ -47,7 +47,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Audiotrack
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Fullscreen
+import androidx.compose.material.icons.filled.ScreenLockRotation
+import androidx.compose.material.icons.filled.ScreenRotation
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.MoreVert
@@ -73,6 +74,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -240,7 +242,16 @@ class VideoPlayerActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
+        // v0.4.4: a persisted orientation lock survives recreation
+        // and applies to the next video too. SCREEN_ORIENTATION_LOCKED
+        // freezes whatever the current orientation is — portrait stays
+        // portrait, landscape stays landscape — it never forces the
+        // landscape flip the old SENSOR_LANDSCAPE toggle did.
+        requestedOrientation = if (VideoPrefs.orientationLocked(this)) {
+            ActivityInfo.SCREEN_ORIENTATION_LOCKED
+        } else {
+            ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
+        }
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         WindowCompat.setDecorFitsSystemWindows(window, false)
         hideSystemBars()
@@ -420,7 +431,10 @@ private fun PlayerScreen(
     var seekFlashSide by remember { mutableStateOf(0) } // -1 left, +1 right
     var dragPreview by remember { mutableStateOf<String?>(null) }
     var scrub by remember { mutableStateOf<Float?>(null) }
-    var orientationLocked by remember { mutableStateOf(false) }
+    var orientationLocked by remember { mutableStateOf(VideoPrefs.orientationLocked(context)) }
+    // Short screens (landscape on a phone, ~360–430dp tall): the centre
+    // transport shrinks so top bar + transport + bottom rows fit.
+    val shortScreen = LocalConfiguration.current.screenHeightDp < 450
     var bufferedMs by remember { mutableStateOf(0L) }
     // External tracks attached from inside the player (fix #3).
     var extSubName by remember { mutableStateOf<String?>(null) }
@@ -1118,18 +1132,20 @@ private fun PlayerScreen(
                             Row(
                                 Modifier.align(Alignment.Center),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(24.dp)
+                                horizontalArrangement = Arrangement.spacedBy(if (shortScreen) 16.dp else 24.dp)
                             ) {
                                 PlayerIconButton(
                                     Icons.Filled.SkipPrevious, "Previous",
-                                    size = 56.dp, iconSize = 32.dp, enabled = index > 0
+                                    size = if (shortScreen) 48.dp else 56.dp,
+                                    iconSize = if (shortScreen) 28.dp else 32.dp,
+                                    enabled = index > 0
                                 ) {
                                     saveProgress()
                                     loadItem(index - 1)
                                 }
                                 Box(
                                     Modifier
-                                        .size(68.dp)
+                                        .size(if (shortScreen) 56.dp else 68.dp)
                                         .clip(CircleShape)
                                         .background(Color.White)
                                         .clickableScale {
@@ -1140,12 +1156,15 @@ private fun PlayerScreen(
                                     Icon(
                                         if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
                                         contentDescription = "Play or pause",
-                                        tint = Color.Black, modifier = Modifier.size(38.dp)
+                                        tint = Color.Black,
+                                        modifier = Modifier.size(if (shortScreen) 32.dp else 38.dp)
                                     )
                                 }
                                 PlayerIconButton(
                                     Icons.Filled.SkipNext, "Next",
-                                    size = 56.dp, iconSize = 32.dp, enabled = index < urls.size - 1
+                                    size = if (shortScreen) 48.dp else 56.dp,
+                                    iconSize = if (shortScreen) 28.dp else 32.dp,
+                                    enabled = index < urls.size - 1
                                 ) {
                                     saveProgress()
                                     loadItem(index + 1)
@@ -1171,12 +1190,23 @@ private fun PlayerScreen(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 PlayerIconButton(Icons.Filled.Lock, "Lock") { locked = true }
-                                PlayerIconButton(Icons.Filled.Fullscreen, "Orientation") {
+                                // v0.4.4 orientation lock: freezes the
+                                // orientation the user is in RIGHT NOW
+                                // (portrait or landscape) instead of the
+                                // old forced flip to landscape. The choice
+                                // persists, so the next video opens the
+                                // same way; unlocking returns to the
+                                // full-sensor behaviour.
+                                PlayerIconButton(
+                                    if (orientationLocked) Icons.Filled.ScreenLockRotation else Icons.Filled.ScreenRotation,
+                                    "Orientation lock"
+                                ) {
                                     val act = context as? android.app.Activity
                                     if (act != null) {
                                         orientationLocked = !orientationLocked
+                                        VideoPrefs.setOrientationLocked(context, orientationLocked)
                                         act.requestedOrientation = if (orientationLocked) {
-                                            ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                                            ActivityInfo.SCREEN_ORIENTATION_LOCKED
                                         } else {
                                             ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
                                         }
