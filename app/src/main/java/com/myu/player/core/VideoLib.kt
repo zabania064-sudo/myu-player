@@ -482,6 +482,27 @@ class VideoStore(context: Context) {
         }
     }
 
+    // Per-video subtitle sync offset in ms, keyed by path/URL.
+    // Positive = subtitles appear later, negative = earlier.
+    // 0 (in sync) is stored as absence.
+    fun subOffsetMs(key: String): Long {
+        synchronized(LOCK) {
+            refresh()
+            val o = root.optJSONObject("suboffsets") ?: return 0L
+            return o.optLong(key, 0L)
+        }
+    }
+
+    fun setSubOffsetMs(key: String, offsetMs: Long) {
+        synchronized(LOCK) {
+            refresh()
+            val o = root.optJSONObject("suboffsets")
+                ?: JSONObject().also { root.put("suboffsets", it) }
+            if (offsetMs == 0L) o.remove(key) else o.put(key, offsetMs)
+            save()
+        }
+    }
+
     fun history(): List<HistoryEntry> {
         synchronized(LOCK) {
             refresh()

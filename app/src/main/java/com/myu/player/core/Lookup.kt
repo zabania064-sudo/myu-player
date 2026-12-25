@@ -16,6 +16,16 @@ object Lookup {
 
     private fun enc(s: String): String = URLEncoder.encode(s, "UTF-8")
 
+    /**
+     * Duration tolerance (checker sev2): a candidate whose duration
+     * differs from the track's by more than 10s is a different cut —
+     * its timings/lyrics would drift, so reject it. Unknown durations
+     * (0 on either side) cannot be judged and pass.
+     */
+    private fun durationOk(candidateSec: Int, trackSec: Int): Boolean =
+        trackSec <= 0 || candidateSec <= 0 ||
+            kotlin.math.abs(candidateSec - trackSec) <= 10
+
     private fun getJson(url: String): String? {
         return try {
             val conn = URL(url).openConnection() as HttpURLConnection
@@ -42,10 +52,14 @@ object Lookup {
         if (exact != null) {
             try {
                 val o = JSONObject(exact)
+                if (!durationOk(o.optInt("duration", 0), durationSec)) {
+                    // wrong cut — fall through to search
+                } else {
                 val plain = o.optString("plainLyrics")
                 if (plain.isNotBlank()) return plain
                 val synced = o.optString("syncedLyrics")
                 if (synced.isNotBlank()) return stripTimestamps(synced)
+                }
             } catch (e: Exception) {
             }
         }
@@ -56,6 +70,7 @@ object Lookup {
             val arr = JSONArray(search)
             for (i in 0 until arr.length()) {
                 val o = arr.getJSONObject(i)
+                if (!durationOk(o.optInt("duration", 0), durationSec)) continue
                 val plain = o.optString("plainLyrics")
                 if (plain.isNotBlank()) return plain
                 val synced = o.optString("syncedLyrics")
@@ -79,8 +94,11 @@ object Lookup {
         )
         if (exact != null) {
             try {
-                val synced = JSONObject(exact).optString("syncedLyrics")
-                if (synced.isNotBlank()) return synced
+                val o = JSONObject(exact)
+                val synced = o.optString("syncedLyrics")
+                if (synced.isNotBlank() &&
+                    durationOk(o.optInt("duration", 0), durationSec)
+                ) return synced
             } catch (e: Exception) {
             }
         }
@@ -95,6 +113,7 @@ object Lookup {
                 val o = arr.getJSONObject(i)
                 val synced = o.optString("syncedLyrics")
                 if (synced.isBlank()) continue
+                if (!durationOk(o.optInt("duration", 0), durationSec)) continue
                 val delta = kotlin.math.abs(o.optInt("duration", durationSec) - durationSec)
                 if (delta < bestDelta) { bestDelta = delta; best = synced }
             }

@@ -260,15 +260,18 @@ fun MusicApp() {
     // previous tab -> stays in app. It never exits; Home/Recents do.
     var tabHistory by remember { mutableStateOf<List<Int>>(emptyList()) }
     var videoTabHistory by remember { mutableStateOf<List<Int>>(emptyList()) }
+    // Checker sev2: tab history is capped at the PREVIOUS tab only —
+    // back goes detail -> list -> previous tab -> stay, it does not
+    // walk an ever-growing trail of every tab ever visited.
     fun changeMusicTab(next: Int) {
         if (next in TABS.indices && next != libraryUi.tab) {
-            tabHistory = tabHistory + libraryUi.tab
+            tabHistory = listOf(libraryUi.tab)
             libraryUi.tab = next
         }
     }
     fun changeVideoTab(next: Int) {
         if (next != videoUi.tab) {
-            videoTabHistory = videoTabHistory + videoUi.tab
+            videoTabHistory = listOf(videoUi.tab)
             videoUi.tab = next
         }
     }

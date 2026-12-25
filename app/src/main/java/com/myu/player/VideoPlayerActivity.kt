@@ -11,6 +11,7 @@ import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Looper
 import android.provider.OpenableColumns
 import android.util.Rational
 import android.view.WindowManager
@@ -36,6 +37,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -44,16 +46,30 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.AspectRatio
+import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.ChevronLeft
+import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.FastForward
 import androidx.compose.material.icons.filled.Audiotrack
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ScreenLockRotation
 import androidx.compose.material.icons.filled.ScreenRotation
+import androidx.compose.material.icons.filled.KeyboardDoubleArrowLeft
+import androidx.compose.material.icons.filled.KeyboardDoubleArrowRight
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PictureInPictureAlt
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.RestartAlt
+import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
@@ -108,7 +124,10 @@ import androidx.media3.exoplayer.mediacodec.MediaCodecInfo
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.mediacodec.MediaCodecUtil
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.Renderer
 import androidx.media3.exoplayer.source.MergingMediaSource
+import androidx.media3.exoplayer.text.TextOutput
+import androidx.media3.exoplayer.text.TextRenderer
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
@@ -141,15 +160,94 @@ private object SoftwareFirstSelector : MediaCodecSelector {
     }
 }
 
+/**
+ * Hardware-first codec selector for the default "fast decoder"
+ * setting: explicitly sorts hardware-accelerated decoders ahead of
+ * software ones instead of trusting platform order. On the
+ * Snapdragon 6 Gen 1 there is NO AV1 hardware decoder, so AV1 still
+ * falls back to software (decoder fallback stays enabled) — that is
+ * labelled in the player, not hidden. This only guarantees that
+ * when a hardware decoder exists for a codec, it is tried first.
+ */
+@OptIn(UnstableApi::class)
+private object HardwareFirstSelector : MediaCodecSelector {
+    override fun getDecoderInfos(
+        mimeType: String,
+        requiresSecureDecoder: Boolean,
+        requiresTunnelingDecoder: Boolean
+    ): MutableList<MediaCodecInfo> {
+        val infos = try {
+            MediaCodecUtil.getDecoderInfos(mimeType, requiresSecureDecoder, requiresTunnelingDecoder)
+        } catch (e: Exception) {
+            return mutableListOf()
+        }
+        return infos.sortedWith(
+            compareBy<MediaCodecInfo> { if (it.hardwareAccelerated) 0 else 1 }
+                .thenBy { if (it.softwareOnly) 1 else 0 }
+        ).toMutableList()
+    }
+}
+
+/** Shared subtitle sync offset (ms). Positive = subtitles later. */
+private class SubtitleOffset {
+    @Volatile var offsetMs: Long = 0L
+}
+
+/**
+ * Subtitle sync offset by shifting the position the text renderer
+ * renders at: render(position - offset) shows cues later for a
+ * positive offset and earlier for a negative one (the renderer
+ * reads cue samples ahead, so earlier-than-tagged display works for
+ * embedded and sidecar subtitles alike). Media3 has no native
+ * subtitle-offset API; this wraps only the text renderer and
+ * delegates everything else untouched.
+ */
+@OptIn(UnstableApi::class)
+private class OffsetTextRenderer(
+    private val delegate: TextRenderer,
+    private val offset: SubtitleOffset
+) : Renderer by delegate {
+    override fun render(positionUs: Long, elapsedRealtimeUs: Long) {
+        delegate.render(
+            (positionUs - offset.offsetMs * 1000L).coerceAtLeast(0L),
+            elapsedRealtimeUs
+        )
+    }
+
+    override fun resetPosition(positionUs: Long, joining: Boolean) {
+        delegate.resetPosition(
+            (positionUs - offset.offsetMs * 1000L).coerceAtLeast(0L),
+            joining
+        )
+    }
+}
+
 @OptIn(UnstableApi::class)
 private class VideoRenderersFactory(
     context: Context,
     hwPreferred: Boolean,
-    private val channelMode: Int
+    private val channelMode: Int,
+    private val subtitleOffset: SubtitleOffset
 ) : DefaultRenderersFactory(context) {
     init {
         setEnableDecoderFallback(true)
-        if (!hwPreferred) setMediaCodecSelector(SoftwareFirstSelector)
+        setMediaCodecSelector(
+            if (hwPreferred) HardwareFirstSelector else SoftwareFirstSelector
+        )
+    }
+
+    override fun buildTextRenderers(
+        context: Context,
+        output: TextOutput,
+        outputLooper: Looper,
+        extensionRendererMode: Int,
+        out: ArrayList<Renderer>
+    ) {
+        super.buildTextRenderers(context, output, outputLooper, extensionRendererMode, out)
+        for (i in out.indices) {
+            val r = out[i]
+            if (r is TextRenderer) out[i] = OffsetTextRenderer(r, subtitleOffset)
+        }
     }
 
     override fun buildAudioSink(
@@ -442,6 +540,15 @@ private fun PlayerScreen(
     // Bumped when subtitle styling changes inside the player, so the
     // PlayerView re-applies the caption style live (fix #4).
     var subStyleTick by remember { mutableStateOf(0) }
+    // Subtitle sync offset for the current video (per-video, persisted
+    // in VideoStore; positive = subtitles later). The holder is read
+    // by OffsetTextRenderer on the playback thread.
+    val subtitleOffset = remember { SubtitleOffset() }
+    var subOffsetMs by remember { mutableStateOf(0L) }
+    // True when the playing video is AV1 with only a software decoder
+    // available (Snapdragon 6 Gen 1 has no AV1 hardware decode) —
+    // labelled in the player so 720p lag is explained, not a mystery.
+    var av1Software by remember { mutableStateOf(false) }
     // Recoverable-error auto-retry bookkeeping (fix #7).
     var retryCount by remember { mutableStateOf(0) }
     var retryNonce by remember { mutableStateOf(0) }
@@ -462,7 +569,8 @@ private fun PlayerScreen(
                 VideoRenderersFactory(
                     context,
                     VideoPrefs.hwDecoder(context),
-                    VideoPrefs.channelMode(context)
+                    VideoPrefs.channelMode(context),
+                    subtitleOffset
                 )
             )
             .setMediaSourceFactory(mediaSourceFactory)
@@ -493,12 +601,17 @@ private fun PlayerScreen(
         )
         val subLang = VideoPrefs.subLang(context)
         val audioLang = VideoPrefs.audioLang(context)
-        if (subLang.isNotBlank() || audioLang.isNotBlank()) {
-            var params = exo.trackSelectionParameters.buildUpon()
-            if (subLang.isNotBlank()) params = params.setPreferredTextLanguage(subLang)
-            if (audioLang.isNotBlank()) params = params.setPreferredAudioLanguage(audioLang)
-            exo.trackSelectionParameters = params.build()
-        }
+        var params = exo.trackSelectionParameters.buildUpon()
+        // Prefer hardware-decodable codecs when a stream offers a
+        // choice (adaptive HLS/DASH): H.264, then H.265, then VP9 —
+        // AV1 last, since it software-decodes on this phone and lags
+        // at 720p. A single-track local file is unaffected.
+        params = params.setPreferredVideoMimeTypes(
+            MimeTypes.VIDEO_H264, MimeTypes.VIDEO_H265, MimeTypes.VIDEO_VP9
+        )
+        if (subLang.isNotBlank()) params = params.setPreferredTextLanguage(subLang)
+        if (audioLang.isNotBlank()) params = params.setPreferredAudioLanguage(audioLang)
+        exo.trackSelectionParameters = params.build()
         exo
     }
 
@@ -621,6 +734,9 @@ private fun PlayerScreen(
         if (!fromRetry) retryCount = 0
         index = i
         val url = urls[i]
+        subOffsetMs = store.subOffsetMs(url)
+        subtitleOffset.offsetMs = subOffsetMs
+        av1Software = false
         val builder = MediaItem.Builder().setUri(Uri.parse(url))
         val subs = mutableListOf<MediaItem.SubtitleConfiguration>()
         // Sidecar subtitles sitting next to a local file (same name).
@@ -787,6 +903,25 @@ private fun PlayerScreen(
                 isPlaying = playing
             }
 
+            override fun onTracksChanged(tracks: Tracks) {
+                val format = player.videoFormat
+                val isAv1 = format?.sampleMimeType == MimeTypes.VIDEO_AV1 ||
+                    (format?.codecs?.startsWith("av01") == true)
+                av1Software = if (!isAv1) {
+                    false
+                } else {
+                    // Label only when AV1 really is software-decoded
+                    // here (no hardware AV1 decoder on this device).
+                    try {
+                        MediaCodecUtil.getDecoderInfos(
+                            MimeTypes.VIDEO_AV1, false, false
+                        ).none { it.hardwareAccelerated }
+                    } catch (e: Exception) {
+                        true
+                    }
+                }
+            }
+
             override fun onPlaybackStateChanged(state: Int) {
                 if (state == Player.STATE_ENDED && autoplayNext && index < urls.size - 1) {
                     saveProgress()
@@ -869,7 +1004,18 @@ private fun PlayerScreen(
         }
     }
 
-    BackHandler { onBack() }
+    // Back precedence in the player: locked -> unlock first;
+    // immersive fullscreen (controls hidden) -> exit fullscreen
+    // viewing first by bringing the controls back; only then does
+    // back leave the player (to the list, never out of the app).
+    // Sheets/menus are Dialogs and consume back themselves.
+    BackHandler {
+        when {
+            locked -> locked = false
+            !controlsVisible -> controlsVisible = true
+            else -> onBack()
+        }
+    }
 
     val resizeMode = when (aspectMode) {
         1 -> AspectRatioFrameLayout.RESIZE_MODE_FILL
@@ -1054,6 +1200,32 @@ private fun PlayerScreen(
             }
         }
 
+        // AV1 software-decode label: honest warning, not a fix claim.
+        // Snapdragon 6 Gen 1 has no AV1 hardware decoder, so AV1
+        // (even 720p) can lag; H.264/H.265 copies play smoothly.
+        if (av1Software && !inPip) {
+            Row(
+                Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 64.dp)
+                    .clip(Tokens.ThumbShape)
+                    .background(Color.Black.copy(alpha = 0.65f))
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    Icons.Filled.Warning, contentDescription = null,
+                    tint = Tokens.Danger, modifier = Modifier.size(16.dp)
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    "AV1 · software decode — may lag",
+                    color = Color.White, fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium
+                )
+            }
+        }
+
         if (errorText != null && !inPip) {
             Column(
                 Modifier.align(Alignment.Center).padding(24.dp),
@@ -1061,17 +1233,23 @@ private fun PlayerScreen(
             ) {
                 Text(errorText!!, color = Tokens.Danger, fontSize = 14.sp)
                 Spacer(Modifier.height(12.dp))
-                Box(
+                Row(
                     Modifier
-                        .clip(CircleShape)
-                        .background(Tokens.TextPrimary)
+                        .height(Tokens.TouchTarget)
+                        .clip(Tokens.ThumbShape)
                         .clickable {
                             errorText = null
                             loadItem(index)
                         }
-                        .padding(horizontal = 16.dp, vertical = 12.dp)
+                        .padding(horizontal = 16.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("Retry", color = Tokens.Bg, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                    Icon(
+                        Icons.Filled.Refresh, contentDescription = null,
+                        tint = Tokens.TextPrimary, modifier = Modifier.size(22.dp)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text("Retry", color = Tokens.TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
                 }
             }
         }
@@ -1175,8 +1353,8 @@ private fun PlayerScreen(
                         // Bottom area (fixes #1 + #2), modelled on the
                         // AniTail reference: a clean control row —
                         // left cluster lock / orientation / speed,
-                        // right cluster skip pill / PiP / aspect with
-                        // the +XXs pill right-aligned — and BELOW it
+                        // right cluster skip / PiP / aspect icon
+                        // controls, right-aligned — and BELOW it
                         // the seekbar row with a simple thin track.
                         // Nothing overlaps the seekbar or the centre
                         // transport buttons.
@@ -1212,64 +1390,43 @@ private fun PlayerScreen(
                                         }
                                     }
                                 }
-                                // Speed pill.
-                                Box(
-                                    Modifier
-                                        .height(48.dp)
-                                        .clip(CircleShape)
-                                        .clickable {
-                                            val steps = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
-                                            val next = steps[(steps.indexOf(speed) + 1) % steps.size]
-                                            speed = next
-                                            player.setPlaybackSpeed(next)
-                                        }
-                                        .padding(horizontal = 12.dp),
-                                    contentAlignment = Alignment.Center
+                                // Speed: icon control, value as a
+                                // tiny label under the glyph (no pill).
+                                PlayerIconValueButton(
+                                    icon = Icons.Filled.Speed,
+                                    desc = "Playback speed",
+                                    value = "%.2fx".format(speed)
                                 ) {
-                                    Text(
-                                        "%.2fx".format(speed), color = Color.White,
-                                        fontSize = 14.sp, fontWeight = FontWeight.Medium
-                                    )
+                                    val steps = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
+                                    val next = steps[(steps.indexOf(speed) + 1) % steps.size]
+                                    speed = next
+                                    player.setPlaybackSpeed(next)
                                 }
                                 Spacer(Modifier.weight(1f))
-                                // Custom skip pill (+XXs) — right cluster,
-                                // just above the seekbar, per the reference.
-                                Box(
-                                    Modifier
-                                        .height(Tokens.ButtonHeight)
-                                        .clip(CircleShape)
-                                        .background(Color.White)
-                                        .clickableScale {
-                                            player.seekTo(
-                                                clampedSeek(player.currentPosition + skipSeconds * 1000L)
-                                            )
-                                        }
-                                        .padding(horizontal = 16.dp),
-                                    contentAlignment = Alignment.Center
+                                // Custom skip: icon control in the
+                                // same white circle, seconds as a tiny
+                                // label under the glyph (no pill).
+                                PlayerIconValueButton(
+                                    icon = Icons.Filled.FastForward,
+                                    desc = "Skip forward $skipSeconds seconds",
+                                    value = "+${skipSeconds}s",
+                                    filled = true
                                 ) {
-                                    Text(
-                                        "+${skipSeconds}s", color = Color.Black,
-                                        fontSize = 14.sp, fontWeight = FontWeight.Bold
+                                    player.seekTo(
+                                        clampedSeek(player.currentPosition + skipSeconds * 1000L)
                                     )
                                 }
                                 PlayerIconButton(Icons.Filled.PictureInPictureAlt, "Picture in picture") {
                                     onEnterPip()
                                 }
                                 // Aspect / screen adjustment cycles Fit → Fill → Zoom.
-                                Box(
-                                    Modifier
-                                        .size(48.dp)
-                                        .clip(CircleShape)
-                                        .clickableScale { cycleAspect() }
-                                        .padding(4.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        when (aspectMode) { 1 -> "Fill"; 2 -> "Zoom"; else -> "Fit" },
-                                        color = Color.White, fontSize = 12.sp,
-                                        fontWeight = FontWeight.Medium
-                                    )
-                                }
+                                PlayerIconValueButton(
+                                    icon = Icons.Filled.AspectRatio,
+                                    desc = "Screen adjustment",
+                                    value = when (aspectMode) {
+                                        1 -> "Fill"; 2 -> "Zoom"; else -> "Fit"
+                                    }
+                                ) { cycleAspect() }
                             }
                             // Seekbar row: elapsed | thin track | total⇄remaining.
                             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1332,6 +1489,12 @@ private fun PlayerScreen(
             } else null,
             showSubSettings = true,
             onSubStyleChanged = { subStyleTick++ },
+            subOffsetMs = subOffsetMs,
+            onSubOffsetChange = { next ->
+                subOffsetMs = next
+                subtitleOffset.offsetMs = next
+                store.setSubOffsetMs(key(), next)
+            },
             onDismiss = { showSubs = false }
         )
     }
@@ -1365,31 +1528,58 @@ private fun PlayerScreen(
                 Text("Player", color = Tokens.TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.height(12.dp))
                 val items = listOf(
-                    "Aspect: " + when (aspectMode) { 1 -> "Fill"; 2 -> "Zoom"; else -> "Fit" } to {
-                        cycleAspect()
-                    },
-                    "Resume bookmark: " + formatTime(store.resumePos(key())) to { },
-                    "Restart from beginning" to {
+                    Triple(
+                        Icons.Filled.AspectRatio,
+                        "Aspect: " + when (aspectMode) {
+                            1 -> "Fill"; 2 -> "Zoom"; else -> "Fit"
+                        }
+                    ) { cycleAspect() },
+                    Triple(
+                        Icons.Filled.Bookmark,
+                        "Resume bookmark: " + formatTime(store.resumePos(key()))
+                    ) { },
+                    Triple(Icons.Filled.RestartAlt, "Restart from beginning") {
                         player.seekTo(0)
                         showMenu = false
                     }
                 )
-                for ((label, act) in items) {
-                    Box(
+                for ((icon, label, act) in items) {
+                    Row(
                         Modifier
                             .fillMaxWidth()
+                            .heightIn(min = Tokens.TouchTarget)
                             .clip(Tokens.ThumbShape)
                             .clickable { act() }
-                            .padding(vertical = 12.dp, horizontal = 8.dp)
+                            .padding(vertical = 12.dp, horizontal = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
+                        Icon(
+                            icon, contentDescription = null,
+                            tint = Tokens.TextPrimary,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Spacer(Modifier.width(12.dp))
                         Text(label, color = Tokens.TextPrimary, fontSize = 15.sp)
                     }
                 }
                 Spacer(Modifier.height(8.dp))
-                Text(
-                    "Close", color = Tokens.TextSecondary, fontSize = 14.sp,
-                    modifier = Modifier.clickable { showMenu = false }.padding(8.dp)
-                )
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = Tokens.TouchTarget)
+                        .clip(Tokens.ThumbShape)
+                        .clickable { showMenu = false }
+                        .padding(vertical = 12.dp, horizontal = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        Icons.Filled.Close, contentDescription = null,
+                        tint = Tokens.TextSecondary,
+                        modifier = Modifier.size(22.dp)
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    Text("Close", color = Tokens.TextSecondary, fontSize = 14.sp)
+                }
             }
         }
     }
@@ -1502,6 +1692,42 @@ private fun PlayerIconButton(
     }
 }
 
+/** Icon control with a tiny value label under the glyph — the
+ *  pill-free replacement for the old speed / skip / aspect pills.
+ *  48dp target, same colours as the other player controls. */
+@Composable
+private fun PlayerIconValueButton(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    desc: String,
+    value: String,
+    filled: Boolean = false,
+    onClick: () -> Unit
+) {
+    Column(
+        Modifier
+            .size(Tokens.TouchTarget)
+            .clip(CircleShape)
+            .then(
+                if (filled) Modifier.background(Color.White) else Modifier
+            )
+            .clickableScale { onClick() },
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        Icon(
+            icon, contentDescription = desc,
+            tint = if (filled) Color.Black else Color.White,
+            modifier = Modifier.size(20.dp)
+        )
+        Text(
+            value,
+            color = if (filled) Color.Black else Color.White,
+            fontSize = 9.sp, fontWeight = FontWeight.Bold,
+            maxLines = 1, softWrap = false
+        )
+    }
+}
+
 @OptIn(UnstableApi::class)
 @Composable
 private fun TrackSheet(
@@ -1515,6 +1741,8 @@ private fun TrackSheet(
     onRemoveFile: (() -> Unit)? = null,
     showSubSettings: Boolean = false,
     onSubStyleChanged: () -> Unit = {},
+    subOffsetMs: Long = 0L,
+    onSubOffsetChange: (Long) -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
@@ -1583,14 +1811,64 @@ private fun TrackSheet(
                     modifier = Modifier.padding(vertical = 8.dp, horizontal = 8.dp)
                 )
                 if (onRemoveFile != null) {
-                    SheetActionRow("Remove attached file") { onRemoveFile() }
+                    SheetActionRow(Icons.Filled.Delete, "Remove attached file") { onRemoveFile() }
                 }
             }
             if (onAddFile != null && addFileLabel != null) {
-                SheetActionRow(addFileLabel) { onAddFile() }
+                SheetActionRow(Icons.Filled.Add, addFileLabel) { onAddFile() }
             }
             // Subtitle styling without leaving the player (fix #4) —
             // same persisted prefs as Video Settings.
+            if (showSubSettings && options.isNotEmpty()) {
+                Spacer(Modifier.height(16.dp))
+                Text(
+                    "Sync offset", color = Tokens.TextPrimary,
+                    fontSize = 15.sp, fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 8.dp)
+                )
+                Text(
+                    "Positive = subtitles later, negative = earlier. " +
+                        "Remembered for this video.",
+                    color = Tokens.TextMuted, fontSize = 12.sp,
+                    modifier = Modifier.padding(top = 4.dp, start = 8.dp, end = 8.dp)
+                )
+                Row(
+                    Modifier.fillMaxWidth().padding(top = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    OffsetStepButton(
+                        Icons.Filled.KeyboardDoubleArrowLeft, "0.5s earlier"
+                    ) {
+                        onSubOffsetChange((subOffsetMs - 500L).coerceAtLeast(-5_000L))
+                    }
+                    OffsetStepButton(
+                        Icons.Filled.ChevronLeft, "0.1s earlier"
+                    ) {
+                        onSubOffsetChange((subOffsetMs - 100L).coerceAtLeast(-5_000L))
+                    }
+                    Text(
+                        "%+.1fs".format(subOffsetMs / 1000f),
+                        color = Tokens.TextPrimary, fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    OffsetStepButton(
+                        Icons.Filled.ChevronRight, "0.1s later"
+                    ) {
+                        onSubOffsetChange((subOffsetMs + 100L).coerceAtMost(5_000L))
+                    }
+                    OffsetStepButton(
+                        Icons.Filled.KeyboardDoubleArrowRight, "0.5s later"
+                    ) {
+                        onSubOffsetChange((subOffsetMs + 500L).coerceAtMost(5_000L))
+                    }
+                }
+                if (subOffsetMs != 0L) {
+                    SheetActionRow(Icons.Filled.RestartAlt, "Reset sync offset") {
+                        onSubOffsetChange(0L)
+                    }
+                }
+            }
             if (showSubSettings) {
                 Spacer(Modifier.height(16.dp))
                 Text(
@@ -1603,7 +1881,7 @@ private fun TrackSheet(
                     modifier = Modifier.padding(top = 12.dp, bottom = 8.dp, start = 8.dp, end = 8.dp)
                 )
                 val sizes = listOf(50, 75, 100, 125, 150, 200)
-                SheetChipRow(
+                SheetChoiceRows(
                     options = sizes.map { "$it%" },
                     selected = sizes.indexOf(VideoPrefs.subSizePct(context)),
                     onPick = { i ->
@@ -1622,7 +1900,7 @@ private fun TrackSheet(
                     0xFF00FFFF.toInt() to "Cyan",
                     0xFF000000.toInt() to "Black"
                 )
-                SheetChipRow(
+                SheetChoiceRows(
                     options = colors.map { it.second },
                     selected = colors.indexOfFirst { it.first == VideoPrefs.subColor(context) },
                     onPick = { i ->
@@ -1641,7 +1919,7 @@ private fun TrackSheet(
                     "Font", color = Tokens.TextSecondary, fontSize = 13.sp,
                     modifier = Modifier.padding(top = 8.dp, bottom = 8.dp, start = 8.dp, end = 8.dp)
                 )
-                SheetChipRow(
+                SheetChoiceRows(
                     options = listOf("Default", "Sans", "Serif", "Mono"),
                     selected = VideoPrefs.subFont(context),
                     onPick = { i ->
@@ -1652,53 +1930,63 @@ private fun TrackSheet(
                 )
             }
             Spacer(Modifier.height(8.dp))
-            Text(
-                "Close", color = Tokens.TextSecondary, fontSize = 14.sp,
-                modifier = Modifier.clickable { onDismiss() }.padding(8.dp)
-            )
+            SheetActionRow(Icons.Filled.Close, "Close") { onDismiss() }
         }
     }
 }
 
 @Composable
-private fun SheetActionRow(label: String, onClick: () -> Unit) {
-    Box(
+private fun SheetActionRow(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    onClick: () -> Unit
+) {
+    Row(
         Modifier
             .fillMaxWidth()
+            .heightIn(min = Tokens.TouchTarget)
             .clip(Tokens.ThumbShape)
-            .background(Tokens.SurfaceHighest)
             .clickable { onClick() }
-            .padding(vertical = 12.dp, horizontal = 12.dp)
+            .padding(horizontal = 8.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically
     ) {
+        Icon(
+            icon, contentDescription = null, tint = Tokens.TextPrimary,
+            modifier = Modifier.size(22.dp)
+        )
+        Spacer(Modifier.width(12.dp))
         Text(label, color = Tokens.TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
     }
-    Spacer(Modifier.height(8.dp))
 }
 
 @Composable
-private fun SheetChipRow(options: List<String>, selected: Int, onPick: (Int) -> Unit) {
-    Row(
-        Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
+private fun OffsetStepButton(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    desc: String,
+    onClick: () -> Unit
+) {
+    Box(
+        Modifier
+            .size(Tokens.TouchTarget)
+            .clip(CircleShape)
+            .background(Tokens.SurfaceHighest)
+            .clickableScale { onClick() },
+        contentAlignment = Alignment.Center
     ) {
+        Icon(
+            icon, contentDescription = desc, tint = Tokens.TextPrimary,
+            modifier = Modifier.size(24.dp)
+        )
+    }
+}
+
+/** Settings-like choice rows (label + check + hairline) — replaces
+ *  the old pill chips in the subtitle sheet. */
+@Composable
+private fun SheetChoiceRows(options: List<String>, selected: Int, onPick: (Int) -> Unit) {
+    Column(Modifier.fillMaxWidth()) {
         options.forEachIndexed { i, label ->
-            val isSel = i == selected
-            Box(
-                Modifier
-                    .weight(1f)
-                    .height(Tokens.ButtonHeight)
-                    .clip(CircleShape)
-                    .background(if (isSel) Tokens.TextPrimary else Tokens.SurfaceHighest)
-                    .clickable { onPick(i) },
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    label,
-                    color = if (isSel) Tokens.Bg else Tokens.TextSecondary,
-                    fontSize = 12.sp, fontWeight = FontWeight.Medium,
-                    maxLines = 1, softWrap = false
-                )
-            }
+            TrackRowItem(label, i == selected) { onPick(i) }
         }
     }
 }
@@ -1708,6 +1996,7 @@ private fun TrackRowItem(label: String, selected: Boolean, onClick: () -> Unit) 
     Row(
         Modifier
             .fillMaxWidth()
+            .heightIn(min = Tokens.TouchTarget)
             .clip(Tokens.ThumbShape)
             .clickable { onClick() }
             .padding(vertical = 12.dp, horizontal = 8.dp),

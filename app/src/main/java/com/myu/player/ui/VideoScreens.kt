@@ -390,7 +390,7 @@ private fun VideosTab(
                     .weight(1f)
                     .clip(CircleShape)
                     .background(Tokens.SurfaceHigh)
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Icon(Icons.Filled.Search, contentDescription = null, tint = Tokens.TextMuted, modifier = Modifier.size(18.dp))
@@ -414,7 +414,7 @@ private fun VideosTab(
                             query = ""
                             searchScope.launch { ui.videosList.scrollToItem(0) }
                         },
-                        modifier = Modifier.size(32.dp)
+                        modifier = Modifier.size(Tokens.TouchTarget)
                     ) {
                         Icon(
                             Icons.Filled.Close, contentDescription = "Clear search",
@@ -1232,7 +1232,7 @@ private fun IptvTab(
                     .padding(horizontal = 16.dp, vertical = 8.dp)
                     .clip(CircleShape)
                     .background(Tokens.SurfaceHigh)
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Icon(Icons.Filled.Search, contentDescription = null, tint = Tokens.TextMuted, modifier = Modifier.size(18.dp))
@@ -1256,7 +1256,7 @@ private fun IptvTab(
                             query = ""
                             scope.launch { ui.iptvList.scrollToItem(0) }
                         },
-                        modifier = Modifier.size(32.dp)
+                        modifier = Modifier.size(Tokens.TouchTarget)
                     ) {
                         Icon(
                             Icons.Filled.Close, contentDescription = "Clear search",

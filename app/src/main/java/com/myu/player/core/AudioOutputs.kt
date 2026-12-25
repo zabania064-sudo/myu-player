@@ -61,6 +61,32 @@ object AudioOutputs {
         return out.sortedBy { it.kind.ordinal }
     }
 
+    /**
+     * The output kind audio is actually routed to right now, as the
+     * EQ per-device key ("speaker" / "wired" / "bluetooth"), or null
+     * when it cannot be told. [routedDeviceId] (the service's mirror
+     * of MediaPlayer.routedDevice) is the truth when known; before
+     * anything has played it is -1, and the best available signal is
+     * a connected Bluetooth/wired output. Used to sync the EQ
+     * device_key when the EQ screen opens (checker sev2) — the
+     * persisted key can be stale if routing changed while nothing
+     * was playing and no routing callback fired.
+     */
+    fun currentKind(context: Context, routedDeviceId: Int): String? {
+        val outputs = list(context)
+        if (routedDeviceId >= 0) {
+            outputs.firstOrNull { it.id == routedDeviceId }?.let {
+                return it.kind.name.lowercase()
+            }
+        }
+        return when {
+            outputs.any { it.kind == Kind.BLUETOOTH } -> "bluetooth"
+            outputs.any { it.kind == Kind.WIRED } -> "wired"
+            outputs.any { it.kind == Kind.SPEAKER } -> "speaker"
+            else -> null
+        }
+    }
+
     private fun deviceName(d: AudioDeviceInfo, kind: Kind, btBlocked: Boolean): String {
         val fallback = when (kind) {
             Kind.SPEAKER -> "Phone speaker"

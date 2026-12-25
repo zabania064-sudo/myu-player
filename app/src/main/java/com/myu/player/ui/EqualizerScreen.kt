@@ -55,6 +55,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.myu.player.core.AudioOutputs
 import com.myu.player.core.EqEngine
 import com.myu.player.core.EqState
 import com.myu.player.core.EqStore
@@ -72,7 +73,16 @@ import com.myu.player.core.PlayerState
 fun EqualizerScreen(onBack: () -> Unit) {
     BackHandler { onBack() }
     val context = LocalContext.current
-    var state by remember { mutableStateOf(EqStore.load(context)) }
+    // Checker sev2: sync device_key from the CURRENT routing on open
+    // before loading state — routing can change while nothing plays
+    // (no service callback), leaving the persisted key stale and the
+    // screen editing/saving the wrong device's tuning.
+    var state by remember {
+        AudioOutputs.currentKind(context, PlayerState.routedDeviceId)?.let {
+            EqStore.onDeviceKind(context, it)
+        }
+        mutableStateOf(EqStore.load(context))
+    }
     var custom by remember { mutableStateOf(EqStore.customPresets(context)) }
     var saving by remember { mutableStateOf(false) }
     var saveName by remember { mutableStateOf("") }
@@ -80,6 +90,9 @@ fun EqualizerScreen(onBack: () -> Unit) {
     // If the output device kind flips while this screen is open, the
     // service swaps in that device's remembered tuning — mirror it.
     LaunchedEffect(PlayerState.routedDeviceId) {
+        AudioOutputs.currentKind(context, PlayerState.routedDeviceId)?.let {
+            EqStore.onDeviceKind(context, it)
+        }
         state = EqStore.load(context)
     }
 
@@ -197,6 +210,7 @@ fun EqualizerScreen(onBack: () -> Unit) {
                 val selected = state.preset == name
                 Box(
                     Modifier
+                        .height(Tokens.TouchTarget)
                         .clip(Tokens.ChipShape)
                         .background(if (selected) Tokens.TextPrimary else Tokens.Surface)
                         .border(
@@ -219,7 +233,8 @@ fun EqualizerScreen(onBack: () -> Unit) {
                                 }
                             }
                         )
-                        .padding(horizontal = 14.dp, vertical = 10.dp)
+                        .padding(horizontal = 14.dp),
+                    contentAlignment = Alignment.Center
                 ) {
                     Text(
                         name,

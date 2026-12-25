@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -744,18 +745,27 @@ private fun LyricsPanel(
                 // inherits the timings; if none matches, the synced
                 // original gets its own tab. No embedded lyrics at all
                 // = just the synced view.
-                val aligned = list.map { entry ->
+                // Checker sev3: a TIMED embedded entry is the synced
+                // source itself, not a variant — exclude it from the
+                // variant tabs so raw "[mm:ss.xx]" text never shows;
+                // the clean parsed lines get the Synced tab instead.
+                val variants = if (synced != null) {
+                    list.filter { !LyricsSync.hasTimestamps(it.text) }
+                } else {
+                    list
+                }
+                val aligned = variants.map { entry ->
                     synced?.let { LyricsSync.alignVariant(entry.text, it.lines) }
                 }
                 val showSyncedTab = synced != null &&
-                    (list.isEmpty() || aligned.all { it == null })
-                val tabCount = list.size + if (showSyncedTab) 1 else 0
+                    (variants.isEmpty() || aligned.all { it == null })
+                val tabCount = variants.size + if (showSyncedTab) 1 else 0
                 var sel by remember(track.path) {
                     mutableStateOf(LyricsSync.variantChoice(context, track))
                 }
                 val selClamped = sel.coerceIn(0, maxOf(0, tabCount - 1))
                 val syncedLines: List<LyricsSync.Line>? = when {
-                    showSyncedTab && selClamped == list.size -> synced?.lines
+                    showSyncedTab && selClamped == variants.size -> synced?.lines
                     selClamped < aligned.size -> aligned[selClamped]
                     else -> null
                 }
@@ -772,7 +782,7 @@ private fun LyricsPanel(
                                 )
                             }
                         ) {
-                            list.forEachIndexed { i, l ->
+                            variants.forEachIndexed { i, l ->
                                 Tab(
                                     selected = selClamped == i,
                                     onClick = {
@@ -793,17 +803,17 @@ private fun LyricsPanel(
                             }
                             if (showSyncedTab) {
                                 Tab(
-                                    selected = selClamped == list.size,
+                                    selected = selClamped == variants.size,
                                     onClick = {
-                                        sel = list.size
+                                        sel = variants.size
                                         LyricsSync.setVariantChoice(
-                                            context, track, list.size
+                                            context, track, variants.size
                                         )
                                     },
                                     text = {
                                         Text(
                                             "Synced", fontSize = 12.sp,
-                                            color = if (selClamped == list.size) {
+                                            color = if (selClamped == variants.size) {
                                                 Tokens.TextPrimary
                                             } else {
                                                 Tokens.TextMuted
@@ -856,7 +866,7 @@ private fun LyricsPanel(
                         }
                     } else {
                         Text(
-                            list[selClamped.coerceAtMost(list.size - 1)].text,
+                            variants[selClamped.coerceAtMost(variants.size - 1)].text,
                             color = Tokens.TextPrimary, fontSize = 15.sp,
                             modifier = Modifier
                                 .verticalScroll(rememberScrollState())
@@ -896,22 +906,29 @@ private fun SyncedLyricsList(
     ) {
         itemsIndexed(lines, key = { i, line -> "$i-${line.timeMs}" }) { i, line ->
             val isCurrent = i == current
-            Text(
-                line.text.ifBlank { "♪" },
-                color = when {
-                    isCurrent -> Tokens.TextPrimary
-                    i < current -> Tokens.TextSecondary
-                    else -> Tokens.TextMuted
-                },
-                fontSize = if (isCurrent) 17.sp else 15.sp,
-                fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal,
-                lineHeight = 22.sp,
-                modifier = Modifier
+            // 48dp minimum tap target per line (checker sev2): the row
+            // is at least Tokens.TouchTarget tall, text centred in it.
+            Box(
+                Modifier
                     .fillMaxWidth()
+                    .heightIn(min = Tokens.TouchTarget)
                     .clip(Tokens.ChipShape)
                     .clickable { onSeek(maxOf(0L, line.timeMs + offsetMs)) }
-                    .padding(horizontal = 8.dp, vertical = 6.dp)
-            )
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                contentAlignment = Alignment.CenterStart
+            ) {
+                Text(
+                    line.text.ifBlank { "♪" },
+                    color = when {
+                        isCurrent -> Tokens.TextPrimary
+                        i < current -> Tokens.TextSecondary
+                        else -> Tokens.TextMuted
+                    },
+                    fontSize = if (isCurrent) 17.sp else 15.sp,
+                    fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal,
+                    lineHeight = 22.sp
+                )
+            }
         }
     }
 }
