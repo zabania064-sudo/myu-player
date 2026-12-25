@@ -22,7 +22,7 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -65,7 +65,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -202,36 +204,70 @@ fun MusicApp() {
     } else {
         Manifest.permission.READ_EXTERNAL_STORAGE
     }
+    // Permission prompts run ONE AT A TIME from a queue (v0.5.4 fix):
+    // firing three launch() calls on one launcher in the same frame
+    // overwrote each other, so first launch showed a broken stack of
+    // audio/photos prompts and the grant callback rescanned before
+    // the real grant landed. Each result pops the next prompt.
+    var permQueue by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<List<String>>(emptyList()) }
+    // Self-reference holder: the result callback launches the next
+    // prompt on the same launcher.
+    val permLauncherRef = remember {
+        mutableStateOf<androidx.activity.result.ActivityResultLauncher<String>?>(null)
+    }
     val permLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
-    ) { rescan() }
-
-    LaunchedEffect(Unit) {
-        val granted = ContextCompat.checkSelfPermission(context, audioPermission) ==
-            PackageManager.PERMISSION_GRANTED
-        // notification permission for the playback notification (API 33+)
-        if (Build.VERSION.SDK_INT >= 33 &&
-            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
-            PackageManager.PERMISSION_GRANTED
-        ) {
+    ) {
+        // Rescan after every answer: if audio was just granted the
+        // library fills immediately, no stale empty state.
+        rescan()
+        val next = permQueue.firstOrNull()
+        permQueue = permQueue.drop(1)
+        if (next != null) {
             try {
-                permLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                permLauncherRef.value?.launch(next)
             } catch (e: Exception) {
             }
         }
-        if (granted) rescan() else permLauncher.launch(audioPermission)
-        // Video mode needs its own media permission on API 33+.
+    }
+    permLauncherRef.value = permLauncher
+
+    LaunchedEffect(Unit) {
+        val wanted = mutableListOf<String>()
+        // Audio first: it is the library. Video second, notifications
+        // last (least important, never blocks the library prompt).
+        // Photos/images is never requested: the cover picker uses
+        // GetContent, which needs no permission.
+        if (ContextCompat.checkSelfPermission(context, audioPermission) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            wanted += audioPermission
+        }
         val videoPermission = if (Build.VERSION.SDK_INT >= 33) {
             Manifest.permission.READ_MEDIA_VIDEO
         } else {
             Manifest.permission.READ_EXTERNAL_STORAGE
         }
-        if (ContextCompat.checkSelfPermission(context, videoPermission) !=
+        if (videoPermission !in wanted &&
+            ContextCompat.checkSelfPermission(context, videoPermission) !=
             PackageManager.PERMISSION_GRANTED
         ) {
+            wanted += videoPermission
+        }
+        if (Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            wanted += Manifest.permission.POST_NOTIFICATIONS
+        }
+        if (wanted.isEmpty()) {
+            rescan()
+        } else {
+            permQueue = wanted.drop(1)
             try {
-                permLauncher.launch(videoPermission)
+                permLauncher.launch(wanted.first())
             } catch (e: Exception) {
+                rescan()
             }
         }
     }
@@ -789,23 +825,53 @@ fun MusicApp() {
                             .weight(1f)
                             .pointerInput(tab, swipeEnabled) {
                                 if (!swipeEnabled) return@pointerInput
-                                var totalX = 0f
-                                detectHorizontalDragGestures(
-                                    onDragStart = { totalX = 0f },
-                                    onDragEnd = {
-                                        val threshold = 72.dp.toPx()
-                                        if (totalX <= -threshold) {
-                                            changeMusicTab(tab + 1)
-                                        } else if (totalX >= threshold) {
-                                            changeMusicTab(tab - 1)
+                                // Observe in the Initial pass (v0.5.4):
+                                // child rows/grids (Artists cards,
+                                // Playlists rows) consumed the drag
+                                // before the parent detector saw it on
+                                // some tabs but not others. Watching
+                                // first, without consuming vertical
+                                // scroll, makes every tab identical.
+                                // Fire once per gesture at 56dp of
+                                // clearly-horizontal travel.
+                                awaitPointerEventScope {
+                                    while (true) {
+                                        val down = awaitFirstDown(
+                                            pass = PointerEventPass.Initial
+                                        )
+                                        var totalX = 0f
+                                        var totalY = 0f
+                                        var fired = false
+                                        var up = false
+                                        while (!up) {
+                                            val event = awaitPointerEvent(
+                                                PointerEventPass.Initial
+                                            )
+                                            val change = event.changes
+                                                .firstOrNull { it.id == down.id }
+                                            if (change == null || !change.pressed) {
+                                                up = true
+                                            } else {
+                                                val delta = change.positionChange()
+                                                totalX += delta.x
+                                                totalY += delta.y
+                                                if (!fired &&
+                                                    kotlin.math.abs(totalX) >= 56.dp.toPx() &&
+                                                    kotlin.math.abs(totalX) >
+                                                    kotlin.math.abs(totalY) * 1.5f
+                                                ) {
+                                                    fired = true
+                                                    change.consume()
+                                                    if (totalX < 0) {
+                                                        changeMusicTab(tab + 1)
+                                                    } else {
+                                                        changeMusicTab(tab - 1)
+                                                    }
+                                                }
+                                            }
                                         }
-                                        totalX = 0f
-                                    },
-                                    onDragCancel = { totalX = 0f },
-                                    onHorizontalDrag = { _, dragAmount ->
-                                        totalX += dragAmount
                                     }
-                                )
+                                }
                             }
                     ) {
                         // scanVersion read so a rescan recomposes the lists

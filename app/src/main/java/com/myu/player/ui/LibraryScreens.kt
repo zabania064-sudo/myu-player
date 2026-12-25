@@ -877,7 +877,25 @@ fun TracksTab(
         if (shown.isEmpty()) {
             Box(Modifier.weight(1f)) {
                 EmptyState(
-                    if (all.isEmpty()) "No tracks found yet.\nGrant audio access, then rescan in Settings."
+                    if (all.isEmpty()) {
+                        // Copy follows the ACTUAL grant state (v0.5.4):
+                        // after granting, this used to keep telling the
+                        // user to grant access they already gave.
+                        val ctx = androidx.compose.ui.platform.LocalContext.current
+                        val perm = if (android.os.Build.VERSION.SDK_INT >= 33) {
+                            android.Manifest.permission.READ_MEDIA_AUDIO
+                        } else {
+                            android.Manifest.permission.READ_EXTERNAL_STORAGE
+                        }
+                        val granted = androidx.core.content.ContextCompat
+                            .checkSelfPermission(ctx, perm) ==
+                            android.content.pm.PackageManager.PERMISSION_GRANTED
+                        if (granted) {
+                            "No tracks found yet.\nAdd music to this device, then rescan in Settings."
+                        } else {
+                            "No tracks found yet.\nGrant audio access, then rescan in Settings."
+                        }
+                    }
                     else "Nothing matches."
                 )
             }
@@ -1219,7 +1237,43 @@ fun PlaylistsTab(
                     TextButton(onClick = { pickCover.launch("image/*") }) {
                         Text("Choose from gallery", color = Tokens.TextPrimary)
                     }
-                    TextButton(onClick = { takeCover.launch(null) }) {
+                    TextButton(onClick = {
+                        // Guard the camera intent (v0.5.4): with no
+                        // camera app installed (ApkRunner), the bare
+                        // TakePicturePreview launch fell through to
+                        // Chrome and dumped the user out of the app.
+                        // Resolve first; no camera = honest toast,
+                        // stay in the dialog. External camera needs
+                        // no CAMERA permission.
+                        val intent = android.content.Intent(
+                            android.provider.MediaStore.ACTION_IMAGE_CAPTURE
+                        )
+                        val resolved = context.packageManager
+                            .resolveActivity(intent, 0)
+                        // Reject browser fallthrough handlers by
+                        // identity, not just existence (checker).
+                        val pkg = resolved?.activityInfo?.packageName ?: ""
+                        val isBrowser = pkg.contains("chrome") ||
+                            pkg.contains("browser") ||
+                            pkg == "android"
+                        if (resolved == null || isBrowser) {
+                            android.widget.Toast.makeText(
+                                context,
+                                "No camera app on this device",
+                                android.widget.Toast.LENGTH_SHORT
+                            ).show()
+                        } else {
+                            try {
+                                takeCover.launch(null)
+                            } catch (e: Exception) {
+                                android.widget.Toast.makeText(
+                                    context,
+                                    "Couldn't open the camera",
+                                    android.widget.Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                        }
+                    }) {
                         Text("Take photo", color = Tokens.TextPrimary)
                     }
                     if (pl.cover != null) {

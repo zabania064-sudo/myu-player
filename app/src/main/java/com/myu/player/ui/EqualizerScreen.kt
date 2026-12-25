@@ -4,6 +4,7 @@ import android.content.Intent
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -45,12 +46,14 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -282,15 +285,14 @@ fun EqualizerScreen(onBack: () -> Unit) {
                     EqStore.FREQ_LABELS[i], color = Tokens.TextMuted, fontSize = 12.sp,
                     modifier = Modifier.width(36.dp), maxLines = 1, softWrap = false
                 )
-                Slider(
+                BipolarSlider(
                     value = db,
+                    range = -12f..12f,
                     onValueChange = { v ->
                         val next = state.bands.toMutableList()
                         next[i] = (v * 2).toInt() / 2f
                         update(state.copy(bands = next, preset = "Custom"))
                     },
-                    valueRange = -12f..12f,
-                    colors = eqSliderColors(),
                     modifier = Modifier.weight(1f)
                 )
                 Text(
@@ -391,6 +393,140 @@ fun EqualizerScreen(onBack: () -> Unit) {
     }
 }
 
+/**
+ * Bipolar slider (v0.5.4): fill grows from the CENTER zero tick to
+ * the thumb, never from the left edge. The stock Material slider
+ * filled from -12, so a -2 dB band looked almost full and the sign
+ * was unreadable at a glance. Zero tick is a tall white mark;
+ * positive fill white, negative fill muted.
+ */
+@Composable
+private fun BipolarSlider(
+    value: Float,
+    range: ClosedFloatingPointRange<Float>,
+    onValueChange: (Float) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val span = range.endInclusive - range.start
+    val frac = ((value - range.start) / span).coerceIn(0f, 1f)
+    val zeroFrac = ((0f - range.start) / span).coerceIn(0f, 1f)
+    Box(
+        modifier
+            .height(Tokens.TouchTarget)
+            .pointerInputBipolar(range, onValueChange)
+    ) {
+        Canvas(Modifier.fillMaxSize()) {
+            val cy = size.height / 2f
+            val x0 = 12.dp.toPx()
+            val x1 = size.width - 12.dp.toPx()
+            val zeroX = x0 + (x1 - x0) * zeroFrac
+            val thumbX = x0 + (x1 - x0) * frac
+            // Track.
+            drawLine(
+                color = Tokens.SurfaceHighest,
+                start = Offset(x0, cy), end = Offset(x1, cy),
+                strokeWidth = 4.dp.toPx(), cap = StrokeCap.Round
+            )
+            // Center-zero fill.
+            if (thumbX != zeroX) {
+                drawLine(
+                    color = if (value >= 0f) Tokens.TextPrimary
+                    else Tokens.TextMuted,
+                    start = Offset(zeroX, cy), end = Offset(thumbX, cy),
+                    strokeWidth = 4.dp.toPx(), cap = StrokeCap.Round
+                )
+            }
+            // Zero tick.
+            drawLine(
+                color = Tokens.TextPrimary,
+                start = Offset(zeroX, cy - 9.dp.toPx()),
+                end = Offset(zeroX, cy + 9.dp.toPx()),
+                strokeWidth = 2.dp.toPx(), cap = StrokeCap.Round
+            )
+            // Thumb.
+            drawCircle(
+                color = Tokens.TextPrimary, radius = 10.dp.toPx(),
+                center = Offset(thumbX, cy)
+            )
+            drawCircle(
+                color = Tokens.Bg, radius = 4.dp.toPx(),
+                center = Offset(thumbX, cy)
+            )
+        }
+    }
+}
+
+@Composable
+private fun Modifier.pointerInputBipolar(
+    range: ClosedFloatingPointRange<Float>,
+    onValueChange: (Float) -> Unit
+): Modifier {
+    // Checker sev1: pointerInput(range) + while(true) captured the
+    // FIRST onValueChange forever, reverting other bands. Always
+    // call the latest lambda; never key pointerInput on it (state
+    // changes per move would cancel the active drag).
+    val latest by rememberUpdatedState(onValueChange)
+    return this.then(
+        Modifier.pointerInput(range) {
+            val span = range.endInclusive - range.start
+            fun valueAt(x: Float): Float {
+                val x0 = 12.dp.toPx()
+                val x1 = size.width - 12.dp.toPx()
+                val f = ((x - x0) / (x1 - x0)).coerceIn(0f, 1f)
+                return range.start + f * span
+            }
+            awaitPointerEventScope {
+                while (true) {
+                    val down = awaitFirstDown()
+                    var totalX = 0f
+                    var totalY = 0f
+                    var claimed = false
+                    var aborted = false
+                    var up = false
+                    while (!up) {
+                        val event = awaitPointerEvent()
+                        val change = event.changes
+                            .firstOrNull { it.id == down.id }
+                        if (change == null || !change.pressed) {
+                            // Tap (never claimed, never aborted):
+                            // jump to the tapped position.
+                            if (!claimed && !aborted) {
+                                latest(valueAt(down.position.x))
+                            }
+                            up = true
+                        } else if (!aborted) {
+                            val delta = change.position - change.previousPosition
+                            totalX += delta.x
+                            totalY += delta.y
+                            if (!claimed) {
+                                val slop = viewConfiguration.touchSlop
+                                when {
+                                    // Checker sev2: vertical scroll
+                                    // wins; do not consume, do not
+                                    // jump the band.
+                                    kotlin.math.abs(totalY) > slop &&
+                                        kotlin.math.abs(totalY) >=
+                                        kotlin.math.abs(totalX) -> aborted = true
+                                    kotlin.math.abs(totalX) > slop &&
+                                        kotlin.math.abs(totalX) >
+                                        kotlin.math.abs(totalY) -> {
+                                        claimed = true
+                                        change.consume()
+                                        latest(valueAt(change.position.x))
+                                    }
+                                }
+                            } else {
+                                change.consume()
+                                latest(valueAt(change.position.x))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    )
+}
+
 @Composable
 private fun eqSliderColors() = SliderDefaults.colors(
     thumbColor = Tokens.TextPrimary,
@@ -464,10 +600,14 @@ private fun ShapingSlider(
             )
             Text(valueLabel, color = Tokens.TextSecondary, fontSize = 12.sp)
         }
-        Slider(
-            value = value, onValueChange = onChange, valueRange = range,
-            colors = eqSliderColors(), modifier = Modifier.fillMaxWidth()
-        )
+        if (range.start < 0f && range.endInclusive > 0f) {
+            BipolarSlider(value, range, onChange, Modifier.fillMaxWidth())
+        } else {
+            Slider(
+                value = value, onValueChange = onChange, valueRange = range,
+                colors = eqSliderColors(), modifier = Modifier.fillMaxWidth()
+            )
+        }
     }
 }
 

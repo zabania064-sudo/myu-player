@@ -1004,17 +1004,13 @@ private fun PlayerScreen(
         }
     }
 
-    // Back precedence in the player: locked -> unlock first;
-    // immersive fullscreen (controls hidden) -> exit fullscreen
-    // viewing first by bringing the controls back; only then does
-    // back leave the player (to the list, never out of the app).
-    // Sheets/menus are Dialogs and consume back themselves.
+    // Back precedence in the player: locked -> unlock first; else
+    // back leaves the player straight to the Library list. The old
+    // controls-hidden step made the first back press look like a
+    // no-op (v0.5.4 fix). Sheets/menus are Dialogs and consume
+    // back themselves.
     BackHandler {
-        when {
-            locked -> locked = false
-            !controlsVisible -> controlsVisible = true
-            else -> onBack()
-        }
+        if (locked) locked = false else onBack()
     }
 
     val resizeMode = when (aspectMode) {
