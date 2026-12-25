@@ -191,9 +191,12 @@ fun MusicApp() {
         LibraryUiState().also { it.tab = appPrefs.getInt("music_tab", 0) }
     }
 
-    fun rescan() {
+    fun rescan(forceMediaScan: Boolean = false) {
         scope.launch {
-            withContext(Dispatchers.IO) { Library.scan(context) }
+            withContext(Dispatchers.IO) {
+                if (forceMediaScan) Library.rescanWithMediaScan(context)
+                else Library.scan(context)
+            }
             scanned = true
             scanVersion++
         }
@@ -704,7 +707,7 @@ fun MusicApp() {
             )
             Screen.Settings -> SettingsScreen(
                 onBack = { screen = settingsFrom },
-                onRescan = { rescan() }
+                onRescan = { rescan(forceMediaScan = true) }
             )
             Screen.NowPlaying -> NowPlayingScreen(
                 actions = nowPlayingActions,

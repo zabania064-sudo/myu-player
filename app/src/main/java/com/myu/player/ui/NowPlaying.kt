@@ -724,6 +724,7 @@ private fun LyricsPanel(
     val list = entries
     Box(
         modifier
+            .fillMaxSize()
             .fillMaxWidth()
             .clip(Tokens.CardShape)
             .background(Color.Black.copy(alpha = 0.45f))
@@ -769,7 +770,7 @@ private fun LyricsPanel(
                     selClamped < aligned.size -> aligned[selClamped]
                     else -> null
                 }
-                Column {
+                Column(Modifier.fillMaxSize()) {
                     if (tabCount > 1) {
                         TabRow(
                             selectedTabIndex = selClamped,
@@ -869,6 +870,7 @@ private fun LyricsPanel(
                             variants[selClamped.coerceAtMost(variants.size - 1)].text,
                             color = Tokens.TextPrimary, fontSize = 15.sp,
                             modifier = Modifier
+                                .weight(1f)
                                 .verticalScroll(rememberScrollState())
                                 .padding(vertical = 12.dp)
                         )

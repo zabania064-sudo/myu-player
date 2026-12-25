@@ -552,23 +552,68 @@ private fun SettingsSubPage(
                     ) { pickLibraryFolder.launch(null) }
                 }
                 Spacer(Modifier.height(16.dp))
-                if (!Environment.isExternalStorageManager()) {
+                var allFilesGranted by remember {
+                    mutableStateOf(Environment.isExternalStorageManager())
+                }
+                val lifecycleOwner = LocalLifecycleOwner.current
+                DisposableEffect(lifecycleOwner) {
+                    val observer = LifecycleEventObserver { _, event ->
+                        if (event == Lifecycle.Event.ON_RESUME) {
+                            allFilesGranted = Environment.isExternalStorageManager()
+                        }
+                    }
+                    lifecycleOwner.lifecycle.addObserver(observer)
+                    onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+                }
+                if (!allFilesGranted) {
                     Text(
                         "The fixer needs all-files access to rewrite tags in every folder.",
                         color = Tokens.TextMuted, fontSize = 13.sp
                     )
                     Spacer(Modifier.height(4.dp))
                     SettingsActionRow(Icons.Filled.Folder, "Grant all-files access") {
-                        try {
+                        // Explicit flags + visible feedback + app-details
+                        // fallback: on some devices the manage-all-files
+                        // intent silently does nothing, which read as a
+                        // dead row. Never fail silently.
+                        val opened = try {
                             val intent = Intent(
                                 Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
                                 Uri.parse("package:" + context.packageName)
                             )
                             context.startActivity(intent)
+                            true
                         } catch (e: Exception) {
-                            context.startActivity(
-                                Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)
-                            )
+                            try {
+                                context.startActivity(
+                                    Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)
+                                        
+                                )
+                                true
+                            } catch (e2: Exception) {
+                                false
+                            }
+                        }
+                        if (!opened) {
+                            try {
+                                context.startActivity(
+                                    Intent(
+                                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                        Uri.parse("package:" + context.packageName)
+                                    )
+                                )
+                                Toast.makeText(
+                                    context,
+                                    "Settings > Special app access > All files access",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            } catch (e: Exception) {
+                                Toast.makeText(
+                                    context,
+                                    "Couldn't open system settings",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
                         }
                     }
                 } else {

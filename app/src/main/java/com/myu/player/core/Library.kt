@@ -2,6 +2,8 @@ package com.myu.player.core
 
 import android.content.Context
 import android.media.MediaMetadataRetriever
+import android.media.MediaScannerConnection
+import android.os.Environment
 import android.provider.MediaStore
 import org.json.JSONArray
 import org.json.JSONObject
@@ -31,6 +33,75 @@ object Library {
     @Volatile
     var tracks: List<Track> = emptyList()
         private set
+
+    /**
+     * Force MediaStore to index audio files dropped into common
+     * folders (Downloads/Music, or the scoped library folder) that
+     * the system scanner has not seen yet, then rescan. Without
+     * this, Rescan queried a stale MediaStore and newly pushed
+     * files only appeared after an app restart / system scan.
+     */
+    suspend fun rescanWithMediaScan(context: Context): List<Track> {
+        val prefs = context.getSharedPreferences("library", Context.MODE_PRIVATE)
+        val roots = mutableListOf<File>()
+        if (prefs.getString("folder_mode", "all") == "folder") {
+            (prefs.getString("folder_path", "") ?: "").takeIf { it.isNotBlank() }
+                ?.let { roots.add(File(it)) }
+        }
+        if (roots.isEmpty()) {
+            listOf(
+                Environment.DIRECTORY_DOWNLOADS,
+                Environment.DIRECTORY_MUSIC
+            ).forEach { dir ->
+                try {
+                    Environment.getExternalStoragePublicDirectory(dir)
+                        ?.let { roots.add(it) }
+                } catch (e: Exception) {
+                }
+            }
+        }
+        val exts = setOf("mp3", "m4a", "aac", "flac", "ogg", "opus", "wav", "m4b", "amr")
+        val known = tracks.map { it.path }.toHashSet()
+        val candidates = mutableListOf<String>()
+        for (root in roots) {
+            try {
+                root.walkTopDown().maxDepth(4).forEach { f ->
+                    if (f.isFile && f.extension.lowercase() in exts &&
+                        f.absolutePath !in known && candidates.size < 2000
+                    ) {
+                        candidates.add(f.absolutePath)
+                    }
+                }
+            } catch (e: Exception) {
+            }
+        }
+        if (candidates.isNotEmpty()) {
+            kotlinx.coroutines.suspendCancellableCoroutine<Unit> { cont ->
+                val remaining = java.util.concurrent.atomic.AtomicInteger(candidates.size)
+                val resumed = java.util.concurrent.atomic.AtomicBoolean(false)
+                fun finish() {
+                    if (resumed.compareAndSet(false, true) && cont.isActive) {
+                        cont.resumeWith(Result.success(Unit))
+                    }
+                }
+                try {
+                    MediaScannerConnection.scanFile(
+                        context, candidates.toTypedArray(), null
+                    ) { _, _ ->
+                        if (remaining.decrementAndGet() <= 0) finish()
+                    }
+                } catch (e: Exception) {
+                    finish()
+                }
+                // Never hang Rescan on a scanner that never calls back.
+                Thread {
+                    try { Thread.sleep(15000) } catch (e: Exception) { }
+                    finish()
+                }.start()
+            }
+        }
+        return scan(context)
+    }
 
     fun scan(context: Context): List<Track> {
         val out = mutableListOf<Track>()
