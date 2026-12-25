@@ -64,27 +64,19 @@ object AudioOutputs {
     /**
      * The output kind audio is actually routed to right now, as the
      * EQ per-device key ("speaker" / "wired" / "bluetooth"), or null
-     * when it cannot be told. [routedDeviceId] (the service's mirror
-     * of MediaPlayer.routedDevice) is the truth when known; before
-     * anything has played it is -1, and the best available signal is
-     * a connected Bluetooth/wired output. Used to sync the EQ
-     * device_key when the EQ screen opens (checker sev2) — the
-     * persisted key can be stale if routing changed while nothing
-     * was playing and no routing callback fired.
+     * when routing is UNKNOWN. Only the service's mirror of
+     * MediaPlayer.routedDevice counts as truth: before anything has
+     * played it is -1, and a routed id that is not in the catalog
+     * (USB/other type, vanished device) is likewise unknown. Device
+     * PRESENCE is never a guess at routing — a connected Bluetooth
+     * headset does not mean audio is going there (the user may have
+     * picked the speaker), so on null the caller must leave the
+     * persisted EQ device_key exactly as it is.
      */
     fun currentKind(context: Context, routedDeviceId: Int): String? {
-        val outputs = list(context)
-        if (routedDeviceId >= 0) {
-            outputs.firstOrNull { it.id == routedDeviceId }?.let {
-                return it.kind.name.lowercase()
-            }
-        }
-        return when {
-            outputs.any { it.kind == Kind.BLUETOOTH } -> "bluetooth"
-            outputs.any { it.kind == Kind.WIRED } -> "wired"
-            outputs.any { it.kind == Kind.SPEAKER } -> "speaker"
-            else -> null
-        }
+        if (routedDeviceId < 0) return null
+        return list(context).firstOrNull { it.id == routedDeviceId }
+            ?.kind?.name?.lowercase()
     }
 
     private fun deviceName(d: AudioDeviceInfo, kind: Kind, btBlocked: Boolean): String {

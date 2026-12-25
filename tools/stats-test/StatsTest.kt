@@ -61,5 +61,50 @@ fun main() {
     check(Stats.formatListened(45_000) == "0s" || Stats.formatListened(45_000) == "45s", "format s")
     val empty = Stats.summarize(emptyList(), StatsPeriod.ALL, now, zone)
     check(empty.totalMs == 0L && empty.currentStreakDays == 0 && empty.completionRate == 0f, "empty safe")
+    genreTests()
     println("ALL STATS TESTS PASSED")
+}
+
+/** Id3.readGenre: tag-region-only TCON walk (v0.5.3 checker fix). */
+fun genreTests() {
+    fun synchsafe(v: Int) = byteArrayOf(
+        ((v shr 21) and 0x7F).toByte(), ((v shr 14) and 0x7F).toByte(),
+        ((v shr 7) and 0x7F).toByte(), (v and 0x7F).toByte()
+    )
+    fun frame(id: String, body: ByteArray, v4: Boolean): ByteArray {
+        val size = if (v4) synchsafe(body.size) else byteArrayOf(
+            (body.size shr 24).toByte(), (body.size shr 16).toByte(),
+            (body.size shr 8).toByte(), body.size.toByte()
+        )
+        return id.toByteArray(Charsets.ISO_8859_1) + size + byteArrayOf(0, 0) + body
+    }
+    fun mp3(version: Int, frames: ByteArray, audioBytes: Long): java.io.File {
+        val f = java.io.File.createTempFile("genre-test", ".mp3")
+        f.deleteOnExit()
+        java.io.RandomAccessFile(f, "rw").use { raf ->
+            raf.write("ID3".toByteArray(Charsets.ISO_8859_1))
+            raf.write(byteArrayOf(version.toByte(), 0, 0))
+            raf.write(synchsafe(frames.size))
+            raf.write(frames)
+            // Sparse audio tail: proves the reader never needs the body.
+            raf.setLength(10L + frames.size + audioBytes)
+        }
+        return f
+    }
+    val tcon = frame("TCON", byteArrayOf(3) + "J-Pop".toByteArray(Charsets.UTF_8), false)
+    // 2 MB APIC before TCON + 64 MB sparse audio: genre still found by seeking.
+    val apic = frame("APIC", ByteArray(2_000_000), false)
+    check(Id3.readGenre(mp3(3, apic + tcon, 64_000_000)) == "J-Pop", "genre past APIC, v2.3")
+    val tcon4 = frame("TCON", byteArrayOf(3) + "Rock".toByteArray(Charsets.UTF_8), true)
+    check(Id3.readGenre(mp3(4, tcon4, 1_000_000)) == "Rock", "genre v2.4 synchsafe size")
+    check(Id3.readGenre(mp3(3, frame("TIT2", byteArrayOf(3) + "x".toByteArray(), false), 1000)) == null,
+        "no TCON -> null")
+    val plain = java.io.File.createTempFile("genre-plain", ".mp3").apply {
+        deleteOnExit(); writeBytes(ByteArray(4096))
+    }
+    check(Id3.readGenre(plain) == null, "no ID3 header -> null")
+    // TCON header claims a body past the tag end: corrupt, not a crash/read.
+    val lying = "TCON".toByteArray(Charsets.ISO_8859_1) +
+        byteArrayOf(0, 0x10, 0, 0) + byteArrayOf(0, 0) + byteArrayOf(3)
+    check(Id3.readGenre(mp3(3, lying, 1000)) == null, "oversized TCON -> null")
 }

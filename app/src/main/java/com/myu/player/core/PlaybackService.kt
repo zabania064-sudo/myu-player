@@ -151,12 +151,13 @@ class PlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
         statsLastTickMs = statsStartMs
         statsLastFlushMs = statsStartMs
         val id = statsId
-        Thread {
-            val genre = StatsStore.genreFor(this, track)
+        // Bounded genre thread inside StatsStore (no thread per track,
+        // tag-region read only); callback lands on that thread.
+        StatsStore.requestGenre(this, track) { genre ->
             handler.post {
                 if (statsId == id) statsGenre = genre
             }
-        }.start()
+        }
     }
 
     private fun tickStats() {

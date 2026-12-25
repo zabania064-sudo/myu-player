@@ -147,6 +147,63 @@ object Id3 {
         return Tag(title, artist, album, lyrics, cover, year, genre, trackNo, composer, albumArtist, comment, location)
     }
 
+    /**
+     * Genre (TCON) only, reading just the tag region: frame headers
+     * are walked with seeks, non-TCON frame bodies (a multi-MB APIC
+     * cover included) are never read, and the audio bytes past the
+     * tag are never touched. Unlike [read] this never loads the
+     * whole file. TCON bodies over 64 KiB are treated as corrupt.
+     */
+    fun readGenre(file: File): String? {
+        return try {
+            RandomAccessFile(file, "r").use { raf ->
+                val fileLen = raf.length()
+                if (fileLen < 10) return null
+                val header = ByteArray(10)
+                raf.readFully(header)
+                if (header[0] != 'I'.code.toByte() ||
+                    header[1] != 'D'.code.toByte() ||
+                    header[2] != '3'.code.toByte()
+                ) return null
+                val version = header[3].toInt() and 0xFF
+                if (version != 3 && version != 4) return null
+                // Clamp a lying tag size to the real file length.
+                val tagEnd = minOf(fileLen, 10L + synchsafe(header, 6))
+                var pos = 10L
+                if (header[5].toInt() and 0x40 != 0) {
+                    if (pos + 4 > tagEnd) return null
+                    val ext = ByteArray(4)
+                    raf.seek(pos); raf.readFully(ext)
+                    pos += if (version == 3) 4L + be32(ext, 0) else synchsafe(ext, 0).toLong()
+                }
+                val frameHeader = ByteArray(10)
+                while (pos + 10 <= tagEnd) {
+                    raf.seek(pos); raf.readFully(frameHeader)
+                    val id = String(frameHeader, 0, 4, Charsets.ISO_8859_1)
+                    if (!id.all { it.isLetterOrDigit() }) break
+                    val size = if (version == 4) {
+                        synchsafe(frameHeader, 4)
+                    } else {
+                        be32(frameHeader, 4)
+                    }
+                    if (size < 0 || pos + 10L + size > tagEnd) break
+                    if (id == "TCON") {
+                        if (size == 0 || size > 64 * 1024) return null
+                        val data = ByteArray(size)
+                        raf.readFully(data)
+                        return decodeText(
+                            data[0].toInt(), data, 1, data.size - 1
+                        ).ifBlank { null }
+                    }
+                    pos += 10L + size // seek past the body, never read it
+                }
+                null
+            }
+        } catch (e: Exception) {
+            null
+        }
+    }
+
     /** COMM frame: same envelope as USLT (enc, lang, descriptor, text). */
     private fun parseComment(data: ByteArray): String? {
         if (data.size < 5) return null

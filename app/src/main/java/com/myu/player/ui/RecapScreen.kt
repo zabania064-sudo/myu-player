@@ -40,6 +40,7 @@ import androidx.compose.material3.TabRowDefaults
 import androidx.compose.material3.TabRowDefaults.tabIndicatorOffset
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -55,11 +56,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
 import com.myu.player.core.NamedStat
+import com.myu.player.core.PlayEvent
 import com.myu.player.core.Stats
 import com.myu.player.core.StatsPeriod
 import com.myu.player.core.StatsStore
 import java.io.File
 import java.io.FileOutputStream
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /**
  * Stats & recap (v0.5.2), reached from the Settings icon row.
@@ -72,7 +76,13 @@ import java.io.FileOutputStream
 fun RecapScreen(onBack: () -> Unit) {
     BackHandler { onBack() }
     val context = LocalContext.current
-    val events = remember { StatsStore.events(context) }
+    // Parse up to 20k stored sessions off the main thread.
+    var events by remember { mutableStateOf<List<PlayEvent>>(emptyList()) }
+    var loaded by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        events = withContext(Dispatchers.IO) { StatsStore.events(context) }
+        loaded = true
+    }
     var period by remember { mutableStateOf(StatsPeriod.WEEK) }
     val summary = remember(events, period) {
         Stats.summarize(events, period, System.currentTimeMillis())
@@ -138,6 +148,14 @@ fun RecapScreen(onBack: () -> Unit) {
         }
         Spacer(Modifier.height(16.dp))
 
+        if (!loaded) {
+            Text(
+                "Loading stats…",
+                color = Tokens.TextSecondary, fontSize = 14.sp, lineHeight = 20.sp
+            )
+            Spacer(Modifier.height(24.dp))
+            return@Column
+        }
         if (events.isEmpty()) {
             Text(
                 "No listening stats yet.\n\nTracking starts with this version — " +
@@ -420,8 +438,10 @@ private fun shareRecapImage(
         val dir = File(context.cacheDir, "recap").apply { mkdirs() }
         val file = File(dir, "music-recap.png")
         FileOutputStream(file).use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        // Must match the hardcoded manifest authority exactly (the
+        // manual build does no ${applicationId} substitution).
         val uri = FileProvider.getUriForFile(
-            context, context.packageName + ".fileprovider", file
+            context, "com.myu.player.fileprovider", file
         )
         val intent = Intent(Intent.ACTION_SEND).apply {
             type = "image/png"

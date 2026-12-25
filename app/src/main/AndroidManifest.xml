@@ -50,9 +50,12 @@
             android:launchMode="singleTop"
             android:supportsPictureInPicture="true" />
 
+        <!-- Authority hardcoded: the manual aapt2 pipeline does no
+             manifest-placeholder substitution, so ${applicationId}
+             would ship literally and getUriForFile would not match. -->
         <provider
             android:name="androidx.core.content.FileProvider"
-            android:authorities="${applicationId}.fileprovider"
+            android:authorities="com.myu.player.fileprovider"
             android:exported="false"
             android:grantUriPermissions="true">
             <meta-data

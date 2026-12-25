@@ -73,10 +73,12 @@ import com.myu.player.core.PlayerState
 fun EqualizerScreen(onBack: () -> Unit) {
     BackHandler { onBack() }
     val context = LocalContext.current
-    // Checker sev2: sync device_key from the CURRENT routing on open
-    // before loading state — routing can change while nothing plays
-    // (no service callback), leaving the persisted key stale and the
-    // screen editing/saving the wrong device's tuning.
+    // Sync device_key from the CURRENT routing on open before loading
+    // state — but only when routing is actually known (a routed
+    // device id from the service). Unknown routing returns null and
+    // leaves device_key untouched; presence is never guessed as
+    // routing, or merely connecting earpods would hijack the tuning
+    // the user saved for the speaker they picked.
     var state by remember {
         AudioOutputs.currentKind(context, PlayerState.routedDeviceId)?.let {
             EqStore.onDeviceKind(context, it)
