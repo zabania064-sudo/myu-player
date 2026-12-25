@@ -326,7 +326,7 @@ fun NowPlayingScreen(
                     (config.screenHeightDp * 0.42f).dp
                 ).coerceAtLeast(coverFloor)
                 val coverSize by androidx.compose.animation.core.animateDpAsState(
-                    targetValue = if (showLyrics) 176.dp else closedCoverSize,
+                    targetValue = if (showLyrics) 104.dp else closedCoverSize,
                     label = "coverSize"
                 )
                 if (boxMode) {
@@ -368,7 +368,7 @@ fun NowPlayingScreen(
                 // Item 7: the Disc/Box toggle lives BY THE COVER now — a
                 // labeled pill naming the current style, tap to switch.
                 // (Same control also exists in Settings → Appearance.)
-                Row(
+                if (!showLyrics) Row(
                     Modifier
                         .height(Tokens.ChipHeight)
                         .clip(CircleShape)
@@ -432,7 +432,7 @@ fun NowPlayingScreen(
                 Spacer(Modifier.height(8.dp))
                 if (showLyrics) {
                     // No drag handler here — the panel scrolls its text.
-                    LyricsPanel(track, Modifier.weight(1f), onSeek = actions.seek)
+                    LyricsPanel(track, Modifier.weight(1f).fillMaxWidth(), onSeek = actions.seek)
                 } else {
                     Box(Modifier.weight(1f).fillMaxWidth().then(dismissDrag))
                 }
@@ -728,7 +728,7 @@ private fun LyricsPanel(
             .fillMaxWidth()
             .clip(Tokens.CardShape)
             .background(Color.Black.copy(alpha = 0.45f))
-            .padding(horizontal = 16.dp, vertical = 16.dp)
+            .padding(horizontal = 16.dp, vertical = 8.dp)
     ) {
         when {
             list == null -> Text("Loading lyrics…", color = Tokens.TextMuted)
@@ -928,7 +928,9 @@ private fun SyncedLyricsList(
                     },
                     fontSize = if (isCurrent) 17.sp else 15.sp,
                     fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal,
-                    lineHeight = 22.sp
+                    lineHeight = 22.sp,
+                    softWrap = true,
+                    modifier = Modifier.fillMaxWidth()
                 )
             }
         }

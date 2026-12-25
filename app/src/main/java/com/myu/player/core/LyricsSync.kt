@@ -30,15 +30,9 @@ object LyricsSync {
         val source: String
     )
 
-    private val TAG = Regex("""\[(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?]""")
-    private val OFFSET_TAG = Regex("""(?i)\[offset:\s*([+-]?\d+)\s*]""")
-    private val META_TAG = Regex("""\[[a-zA-Z#][^\]]*]""")
+    fun hasTimestamps(text: String): Boolean = LyricsParse.hasTimestamps(text)
 
-    fun hasTimestamps(text: String): Boolean = TAG.containsMatchIn(text)
-
-    /** Strip time + metadata tags from a line, leaving clean text. */
-    fun stripTags(text: String): String =
-        text.replace(TAG, "").replace(META_TAG, "").trim()
+    fun stripTags(text: String): String = LyricsParse.stripTags(text)
 
     /**
      * Parse LRC text. Multiple time tags per line expand to multiple
@@ -49,31 +43,8 @@ object LyricsSync {
      * to every line, clamped at 0. The per-track user offset in the
      * panel is a separate, additional adjustment.
      */
-    fun parse(lrc: String): List<Line> {
-        val offsetMs = OFFSET_TAG.findAll(lrc).lastOrNull()
-            ?.groupValues?.get(1)?.toLongOrNull() ?: 0L
-        val out = mutableListOf<Line>()
-        for (raw in lrc.lines()) {
-            val tags = TAG.findAll(raw).toList()
-            if (tags.isEmpty()) continue
-            val text = stripTags(raw)
-            for (tag in tags) {
-                val min = tag.groupValues[1].toLongOrNull() ?: continue
-                val sec = tag.groupValues[2].toLongOrNull() ?: continue
-                val fracRaw = tag.groupValues[3]
-                val fracMs = when (fracRaw.length) {
-                    0 -> 0L
-                    1 -> fracRaw.toLong() * 100
-                    2 -> fracRaw.toLong() * 10
-                    else -> fracRaw.take(3).toLong()
-                }
-                val effective = (min * 60_000 + sec * 1000 + fracMs - offsetMs)
-                    .coerceAtLeast(0L)
-                out += Line(effective, text)
-            }
-        }
-        return out.sortedBy { it.timeMs }
-    }
+    fun parse(lrc: String): List<Line> =
+        LyricsParse.parse(lrc).map { Line(it.timeMs, it.text) }
 
     /** Sidecar .lrc beside the audio file, or null. Read-only. */
     fun sidecar(track: Track): File? {
@@ -83,6 +54,21 @@ object LyricsSync {
         for (ext in listOf("lrc", "LRC")) {
             val f = File(dir, "$base.$ext")
             if (f.isFile && f.length() > 0) return f
+        }
+        // Fallback: MediaStore path may point elsewhere than where the
+        // sidecar was dropped (Downloads push vs indexed path).
+        for (root in listOf(
+            android.os.Environment.DIRECTORY_DOWNLOADS,
+            android.os.Environment.DIRECTORY_MUSIC
+        )) {
+            try {
+                val pub = android.os.Environment
+                    .getExternalStoragePublicDirectory(root) ?: continue
+                for (ext in listOf("lrc", "LRC")) {
+                    val f = File(pub, "$base.$ext")
+                    if (f.isFile && f.length() > 0) return f
+                }
+            } catch (e: Exception) { }
         }
         return null
     }
