@@ -2,7 +2,9 @@ package com.myu.player.ui
 
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.Environment
+import android.os.SystemClock
 import android.os.PowerManager
 import android.provider.Settings
 import android.widget.Toast
@@ -41,11 +43,13 @@ import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.Widgets
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -67,6 +71,7 @@ import com.myu.player.core.EqStore
 import com.myu.player.core.Library
 import com.myu.player.core.PlayerState
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -552,18 +557,60 @@ private fun SettingsSubPage(
                     ) { pickLibraryFolder.launch(null) }
                 }
                 Spacer(Modifier.height(16.dp))
-                var allFilesGranted by remember {
-                    mutableStateOf(Environment.isExternalStorageManager())
-                }
+                // isExternalStorageManager() is API 30+; below that the
+                // all-files concept does not exist and legacy storage
+                // rules apply, so report granted and never launch the
+                // (nonexistent) system screen — that was one blank-page
+                // path.
+                fun readAllFilesGranted(): Boolean =
+                    Build.VERSION.SDK_INT < 30 || Environment.isExternalStorageManager()
+                var allFilesGranted by remember { mutableStateOf(readAllFilesGranted()) }
+                // Debounce + loading state: a second tap while the system
+                // screen is opening used to stack another Settings
+                // activity, and backing out landed on a blank white page
+                // with no obvious return. One launch at a time, switch
+                // disabled with a spinner until ON_RESUME.
+                var allFilesOpening by remember { mutableStateOf(false) }
+                var lastAllFilesTapMs by remember { mutableStateOf(0L) }
                 val lifecycleOwner = LocalLifecycleOwner.current
                 DisposableEffect(lifecycleOwner) {
                     val observer = LifecycleEventObserver { _, event ->
                         if (event == Lifecycle.Event.ON_RESUME) {
-                            allFilesGranted = Environment.isExternalStorageManager()
+                            allFilesGranted = readAllFilesGranted()
+                            allFilesOpening = false
                         }
                     }
                     lifecycleOwner.lifecycle.addObserver(observer)
                     onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+                }
+                // Timeout toast: if we never actually left (still RESUMED)
+                // the launch silently failed — reset so the user can retry
+                // and say so. If the system screen is foreground but blank
+                // (some OEM builds render it white), tell the user how to
+                // get back instead of leaving them staring at it.
+                LaunchedEffect(allFilesOpening) {
+                    if (allFilesOpening) {
+                        delay(20_000)
+                        if (allFilesOpening) {
+                            if (lifecycleOwner.lifecycle.currentState
+                                    .isAtLeast(Lifecycle.State.RESUMED)
+                            ) {
+                                allFilesOpening = false
+                                Toast.makeText(
+                                    context,
+                                    "System settings didn't open — try again, or " +
+                                        "Settings > Special app access > All files access",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            } else {
+                                Toast.makeText(
+                                    context,
+                                    "If that screen is blank, press Back and try again",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            }
+                        }
+                    }
                 }
                 // All-files access as a real toggle row, always visible:
                 // flipping it opens the system grant/revoke screen (the
@@ -586,17 +633,45 @@ private fun SettingsSubPage(
                             overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
                         )
                         Text(
-                            if (allFilesGranted) {
-                                "Granted — the fixer can write anywhere."
-                            } else {
-                                "The fixer needs this to rewrite tags in every folder."
+                            when {
+                                allFilesOpening -> "Opening system settings…"
+                                allFilesGranted && Build.VERSION.SDK_INT >= 30 ->
+                                    "Granted — the fixer can write anywhere."
+                                allFilesGranted ->
+                                    "Not needed on this Android version."
+                                else ->
+                                    "The fixer needs this to rewrite tags in every folder."
                             },
                             color = Tokens.TextMuted, fontSize = 12.sp
                         )
                     }
+                    if (allFilesOpening) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(20.dp),
+                            strokeWidth = 2.dp
+                        )
+                        Spacer(Modifier.width(8.dp))
+                    }
                     Switch(
                         checked = allFilesGranted,
+                        enabled = !allFilesOpening,
                         onCheckedChange = {
+                            val nowMs = SystemClock.elapsedRealtime()
+                            if (allFilesOpening || nowMs - lastAllFilesTapMs < 1_500) {
+                                return@Switch
+                            }
+                            lastAllFilesTapMs = nowMs
+                            if (Build.VERSION.SDK_INT < 30) {
+                                Toast.makeText(
+                                    context,
+                                    "All-files access isn't needed on this Android version",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                                return@Switch
+                            }
+                            allFilesOpening = true
+                            // Same-task launch (no NEW_TASK flag) so Back
+                            // from the system screen returns here.
                             val opened = try {
                                 context.startActivity(
                                     Intent(
@@ -616,6 +691,7 @@ private fun SettingsSubPage(
                                 }
                             }
                             if (!opened) {
+                                allFilesOpening = false
                                 try {
                                     context.startActivity(
                                         Intent(
