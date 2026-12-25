@@ -26,6 +26,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Album
+import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.BatterySaver
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.CloudDownload
@@ -80,7 +81,7 @@ import kotlinx.coroutines.withContext
  * the full equalizer screen). Colors/typography unchanged.
  */
 private enum class SettingsPage {
-    ROOT, SLEEP, EQ, APPEARANCE, BACKGROUND, WIDGET, LIBRARY, BACKUP, ABOUT
+    ROOT, SLEEP, EQ, STATS, APPEARANCE, BACKGROUND, WIDGET, LIBRARY, BACKUP, ABOUT
 }
 
 @Composable
@@ -94,6 +95,10 @@ fun SettingsScreen(onBack: () -> Unit, onRescan: () -> Unit) {
     when (page) {
         SettingsPage.EQ -> {
             EqualizerScreen(onBack = { page = SettingsPage.ROOT })
+            return
+        }
+        SettingsPage.STATS -> {
+            RecapScreen(onBack = { page = SettingsPage.ROOT })
             return
         }
         SettingsPage.ROOT -> SettingsRoot(
@@ -147,6 +152,10 @@ private fun SettingsRoot(onBack: () -> Unit, open: (SettingsPage) -> Unit) {
             Icons.Filled.GraphicEq, "Equalizer",
             if (eq.enabled) eq.preset else "${eq.preset} · bypassed"
         ) { open(SettingsPage.EQ) }
+        SettingsRow(
+            Icons.Filled.BarChart, "Stats & recap",
+            "Listening time, top songs, heatmap, streaks"
+        ) { open(SettingsPage.STATS) }
         SettingsRow(
             Icons.Filled.Album, "Appearance",
             if (uiPrefs.getBoolean("box_mode", false)) "Box cover" else "Disc cover"

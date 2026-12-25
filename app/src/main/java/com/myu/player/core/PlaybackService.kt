@@ -86,11 +86,100 @@ class PlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
     // process. Resolution is retried whenever the queue is touched.
     private var pendingUserPaths: List<String> = emptyList()
 
+    // ---- Listening stats session (v0.5.2, local-only) ----------------
+    // One session per track start. Listened time accumulates in the
+    // 500ms ticker only while actually playing (pauses excluded,
+    // seeks cannot inflate it), split by hour for the heatmap, and
+    // flushes to StatsStore every ~15s so a killed process loses at
+    // most that much. Completion = reached the end / >=90% listened;
+    // skip = manual change before that.
+    private var statsId: String? = null
+    private var statsTrack: Track? = null
+    private var statsStartMs = 0L
+    private var statsListenedMs = 0L
+    private var statsGenre: String? = null
+    private val statsHourMs = mutableMapOf<Int, Long>()
+    private var statsLastTickMs = 0L
+    private var statsLastFlushMs = 0L
+
+    private fun statsSnapshot(completed: Boolean, skipped: Boolean): PlayEvent? {
+        val track = statsTrack ?: return null
+        val id = statsId ?: return null
+        return PlayEvent(
+            id = id, startMs = statsStartMs, path = track.path,
+            title = track.title, artist = track.artist, album = track.album,
+            genre = statsGenre, listenedMs = statsListenedMs,
+            durationMs = track.durationMs,
+            completed = completed, skipped = skipped,
+            hourMs = statsHourMs.toMap()
+        )
+    }
+
+    private fun flushStats() {
+        statsSnapshot(completed = false, skipped = false)?.let {
+            StatsStore.upsert(this, it)
+        }
+        statsLastFlushMs = System.currentTimeMillis()
+    }
+
+    /** End the current session. [completed]/[skipped] as defined above;
+     *  a session already >=90% listened counts completed either way. */
+    private fun finishStats(completed: Boolean, skipped: Boolean) {
+        val track = statsTrack ?: return
+        val done = completed ||
+            (track.durationMs > 0 && statsListenedMs >= track.durationMs * 9 / 10)
+        statsSnapshot(completed = done, skipped = skipped && !done)?.let {
+            StatsStore.upsert(this, it)
+        }
+        statsId = null
+        statsTrack = null
+        statsListenedMs = 0L
+        statsGenre = null
+        statsHourMs.clear()
+    }
+
+    private fun startStats(track: Track) {
+        // A direct tap / queue jump away from a playing track is a
+        // skip of that track (unless it was basically finished).
+        if (statsTrack != null) finishStats(completed = false, skipped = true)
+        statsTrack = track
+        statsStartMs = System.currentTimeMillis()
+        statsId = "$statsStartMs-${track.path.hashCode()}"
+        statsListenedMs = 0L
+        statsGenre = null
+        statsHourMs.clear()
+        statsLastTickMs = statsStartMs
+        statsLastFlushMs = statsStartMs
+        val id = statsId
+        Thread {
+            val genre = StatsStore.genreFor(this, track)
+            handler.post {
+                if (statsId == id) statsGenre = genre
+            }
+        }.start()
+    }
+
+    private fun tickStats() {
+        val now = System.currentTimeMillis()
+        if (statsTrack != null && PlayerState.isPlaying) {
+            val delta = (now - statsLastTickMs).coerceIn(0L, 1_500L)
+            if (delta > 0) {
+                statsListenedMs += delta
+                val hour = java.util.Calendar.getInstance()
+                    .get(java.util.Calendar.HOUR_OF_DAY)
+                statsHourMs[hour] = (statsHourMs[hour] ?: 0L) + delta
+            }
+            if (now - statsLastFlushMs >= 15_000L) flushStats()
+        }
+        statsLastTickMs = now
+    }
+
     private val ticker = object : Runnable {
         override fun run() {
             player?.let {
                 if (it.isPlaying) PlayerState.positionMs = it.currentPosition.toLong()
             }
+            tickStats()
             maybeRefreshWidgetLyrics()
             if (sleepDeadline > 0) {
                 val left = ((sleepDeadline - System.currentTimeMillis()) / 60000).toInt() + 1
@@ -400,6 +489,7 @@ class PlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
 
     /** Load and start a track file — the shared core of playAt/playUserTrack. */
     private fun playPath(track: Track) {
+        startStats(track)
         PlayerState.trackVersion++
         requestFocus()
         try {
@@ -481,6 +571,7 @@ class PlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
 
     /** Nothing left to play: reset the player and drop the notification. */
     private fun stopCleanly() {
+        finishStats(completed = false, skipped = false)
         PlayerState.index = -1
         PlayerState.currentOverride = null
         PlayerState.isPlaying = false
@@ -536,6 +627,7 @@ class PlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
 
     fun play() {
         if (PlayerState.current == null) return
+        statsLastTickMs = System.currentTimeMillis()
         requestFocus()
         player?.start()
         PlayerState.isPlaying = true
@@ -545,6 +637,7 @@ class PlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
     }
 
     fun pause() {
+        flushStats()
         player?.pause()
         PlayerState.isPlaying = false
         pushState()
@@ -555,6 +648,7 @@ class PlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
     }
 
     fun stopPlayback() {
+        finishStats(completed = false, skipped = false)
         player?.stop()
         PlayerState.isPlaying = false
         stopForeground(STOP_FOREGROUND_REMOVE)
@@ -568,6 +662,7 @@ class PlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
      * index+1, wrapping — unchanged from before).
      */
     fun next() {
+        finishStats(completed = false, skipped = true)
         if (consumeUserHead()) return
         val q = PlayerState.queue
         if (q.isEmpty()) return
@@ -625,6 +720,7 @@ class PlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
             seekTo(0)
             return
         }
+        finishStats(completed = false, skipped = true)
         // From a user-queued track, Prev returns to the anchor — the
         // natural track the detour started from. (Simple, predictable
         // rule: the user queue is a detour, Prev steps out of it.)
@@ -665,6 +761,7 @@ class PlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
     }
 
     private fun onTrackEnded() {
+        finishStats(completed = true, skipped = false)
         when (PlayerState.repeatMode) {
             // ONE replays the track that just ended — including a
             // user-queued one. The user queue does NOT advance on

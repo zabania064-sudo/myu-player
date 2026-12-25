@@ -94,10 +94,11 @@ object Backup {
      *  folder URI — restoring it elsewhere would be wrong). */
     // "eq" (bands/presets/per-device/shaping/custom presets) and
     // "lyrics" (LRCLIB cache, per-track offsets, variant choices)
-    // joined in v0.5.0. Schema stays 2: the new sections are additive
-    // and older restorers simply ignore prefs files they don't know.
+    // joined in v0.5.0; "stats" (listening events + genre cache) in
+    // v0.5.2. Schema stays 2: the new sections are additive and older
+    // restorers simply ignore prefs files they don't know.
     private val SETTINGS_FILES =
-        listOf("ui", "widget", "video", "library", "playback", "app", "eq", "lyrics")
+        listOf("ui", "widget", "video", "library", "playback", "app", "eq", "lyrics", "stats")
 
     fun buildDataJson(context: Context): JSONObject {
         val root = JSONObject()
