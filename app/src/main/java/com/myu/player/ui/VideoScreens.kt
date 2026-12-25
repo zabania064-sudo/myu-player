@@ -2,6 +2,7 @@ package com.myu.player.ui
 
 import android.graphics.Bitmap
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.Crossfade
@@ -31,6 +32,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
@@ -214,7 +216,8 @@ fun VideoHome(
     scanned: Boolean,
     refreshKey: Int = 0,
     onSwitchToMusic: () -> Unit,
-    onOpenSettings: () -> Unit
+    onOpenSettings: () -> Unit,
+    onTabChange: (Int) -> Unit = { ui.tab = it }
 ) {
     val context = LocalContext.current
     val showHistory = VideoPrefs.showHistory(context)
@@ -294,7 +297,7 @@ fun VideoHome(
                 }
                 Tab(
                     selected = tab == i,
-                    onClick = { tab = i },
+                    onClick = { onTabChange(i) },
                     text = {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Icon(
@@ -359,6 +362,8 @@ private fun VideosTab(
     refreshKey: Int = 0
 ) {
     var query by remember { mutableStateOf("") }
+    val searchScope = rememberCoroutineScope()
+    BackHandler(enabled = query.isNotEmpty()) { query = "" }
     var sortMode by remember { mutableStateOf(0) } // 0 title, 1 recent, 2 duration
     var sortMenu by remember { mutableStateOf(false) }
     val all = VideoLibrary.videos
@@ -403,6 +408,20 @@ private fun VideosTab(
                         inner()
                     }
                 )
+                if (query.isNotEmpty()) {
+                    IconButton(
+                        onClick = {
+                            query = ""
+                            searchScope.launch { ui.videosList.scrollToItem(0) }
+                        },
+                        modifier = Modifier.size(32.dp)
+                    ) {
+                        Icon(
+                            Icons.Filled.Close, contentDescription = "Clear search",
+                            tint = Tokens.TextSecondary, modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
             }
             Spacer(Modifier.width(8.dp))
             Box {
@@ -665,6 +684,7 @@ private fun VideoFoldersTab(
 ) {
     val open = ui.openFolder
     if (open != null) {
+        BackHandler { ui.openFolder = null }
         val inFolder = VideoLibrary.videos.filter { it.folderPath == open }
         Column(Modifier.fillMaxSize()) {
             Row(
@@ -673,13 +693,7 @@ private fun VideoFoldersTab(
                     .padding(horizontal = 16.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    "←", color = Tokens.TextPrimary, fontSize = 22.sp,
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .clickable { ui.openFolder = null }
-                        .padding(horizontal = 12.dp, vertical = 4.dp)
-                )
+                BackButton(onClick = { ui.openFolder = null })
                 Spacer(Modifier.width(8.dp))
                 Column {
                     Text(
@@ -760,6 +774,7 @@ private fun VideoPlaylistsTab(
     val open = ui.openPlaylist
 
     if (open != null) {
+        BackHandler { ui.openPlaylist = null }
         val pl = lists.firstOrNull { it.name == open }
         val byPath = VideoLibrary.videos.associateBy { it.path }
         val items = pl?.paths?.mapNotNull { byPath[it] } ?: emptyList()
@@ -770,13 +785,7 @@ private fun VideoPlaylistsTab(
                     .padding(horizontal = 16.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    "←", color = Tokens.TextPrimary, fontSize = 22.sp,
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .clickable { ui.openPlaylist = null }
-                        .padding(horizontal = 12.dp, vertical = 4.dp)
-                )
+                BackButton(onClick = { ui.openPlaylist = null })
                 Spacer(Modifier.width(8.dp))
                 Text(
                     open, color = Tokens.TextPrimary, fontSize = 18.sp,
@@ -1054,6 +1063,9 @@ private fun IptvTab(
     var selectedName by remember { mutableStateOf(playlists.firstOrNull()?.name) }
     var group by remember { mutableStateOf<String?>(null) }
     var query by remember { mutableStateOf("") }
+    BackHandler(enabled = query.isNotEmpty() || group != null) {
+        if (query.isNotEmpty()) query = "" else group = null
+    }
     var showAdd by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf("") }
 
@@ -1096,6 +1108,7 @@ private fun IptvTab(
     }
 
     if (ui.showStreamForm) {
+        BackHandler { ui.showStreamForm = false }
         NetworkStreamForm(
             onBack = { ui.showStreamForm = false },
             onPlay = { url, title, headers, ua, subUrl, subLabel ->
@@ -1237,6 +1250,20 @@ private fun IptvTab(
                         inner()
                     }
                 )
+                if (query.isNotEmpty()) {
+                    IconButton(
+                        onClick = {
+                            query = ""
+                            scope.launch { ui.iptvList.scrollToItem(0) }
+                        },
+                        modifier = Modifier.size(32.dp)
+                    ) {
+                        Icon(
+                            Icons.Filled.Close, contentDescription = "Clear search",
+                            tint = Tokens.TextSecondary, modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
             }
             // Group chips.
             val groups = remember(current) {
@@ -1495,13 +1522,7 @@ private fun NetworkStreamForm(
                 .padding(top = 12.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(
-                "←", color = Tokens.TextPrimary, fontSize = 22.sp,
-                modifier = Modifier
-                    .clip(CircleShape)
-                    .clickable { onBack() }
-                    .padding(horizontal = 12.dp, vertical = 4.dp)
-            )
+            BackButton(onClick = onBack)
             Spacer(Modifier.width(8.dp))
             Text("Network stream", color = Tokens.TextPrimary, fontSize = 22.sp, fontWeight = FontWeight.Bold)
         }

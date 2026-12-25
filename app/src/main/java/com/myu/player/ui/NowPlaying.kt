@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
@@ -92,6 +93,7 @@ import androidx.compose.ui.unit.sp
 import com.myu.player.core.AudioOutputs
 import com.myu.player.core.Id3
 import com.myu.player.core.Library
+import com.myu.player.core.LyricsSync
 import com.myu.player.core.PlayerState
 import com.myu.player.core.RepeatMode
 import com.myu.player.core.Track
@@ -429,7 +431,7 @@ fun NowPlayingScreen(
                 Spacer(Modifier.height(8.dp))
                 if (showLyrics) {
                     // No drag handler here — the panel scrolls its text.
-                    LyricsPanel(track, Modifier.weight(1f))
+                    LyricsPanel(track, Modifier.weight(1f), onSeek = actions.seek)
                 } else {
                     Box(Modifier.weight(1f).fillMaxWidth().then(dismissDrag))
                 }
@@ -694,10 +696,29 @@ private fun ActionChip(
 }
 
 @Composable
-private fun LyricsPanel(track: Track, modifier: Modifier = Modifier) {
-    var entries by remember(track.path, PlayerState.trackVersion) { mutableStateOf<List<Id3.Lyrics>?>(null) }
+private fun LyricsPanel(
+    track: Track,
+    modifier: Modifier = Modifier,
+    onSeek: (Long) -> Unit = {}
+) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var entries by remember(track.path, PlayerState.trackVersion) {
+        mutableStateOf<List<Id3.Lyrics>?>(null)
+    }
+    var synced by remember(track.path, PlayerState.trackVersion) {
+        mutableStateOf<LyricsSync.Resolved?>(null)
+    }
+    var syncChecked by remember(track.path, PlayerState.trackVersion) {
+        mutableStateOf(false)
+    }
+    var offsetMs by remember(track.path) {
+        mutableStateOf(LyricsSync.offsetMs(context, track))
+    }
     LaunchedEffect(track.path, PlayerState.trackVersion) {
         entries = withContext(Dispatchers.IO) { Library.embeddedLyrics(track) }
+        // Sidecar .lrc first, then embedded timestamps, cache, LRCLIB.
+        synced = withContext(Dispatchers.IO) { LyricsSync.resolve(context, track) }
+        syncChecked = true
     }
     val list = entries
     Box(
@@ -709,47 +730,188 @@ private fun LyricsPanel(track: Track, modifier: Modifier = Modifier) {
     ) {
         when {
             list == null -> Text("Loading lyrics…", color = Tokens.TextMuted)
-            // Item 1: the empty state scrolls if space ever gets tight, so
-            // the card can never clip the message mid-sentence again.
-            list.isEmpty() -> Text(
-                "No embedded lyrics in this file.\nOpen “Fix file” to add them — by lookup or by hand.",
+            list.isEmpty() && synced == null && !syncChecked ->
+                Text("Loading lyrics…", color = Tokens.TextMuted)
+            list.isEmpty() && synced == null -> Text(
+                "No embedded lyrics in this file, and no synced lyrics found.\n" +
+                    "Open “Fix file” to add them — by lookup or by hand.",
                 color = Tokens.TextSecondary, fontSize = 14.sp, lineHeight = 20.sp,
                 modifier = Modifier.verticalScroll(rememberScrollState())
             )
             else -> {
-                var sel by remember(track.path) { mutableStateOf(0) }
+                // Tabs: embedded variants (JP / Romaji / EN as tagged).
+                // A variant whose line count matches the synced lines
+                // inherits the timings; if none matches, the synced
+                // original gets its own tab. No embedded lyrics at all
+                // = just the synced view.
+                val aligned = list.map { entry ->
+                    synced?.let { LyricsSync.alignVariant(entry.text, it.lines) }
+                }
+                val showSyncedTab = synced != null &&
+                    (list.isEmpty() || aligned.all { it == null })
+                val tabCount = list.size + if (showSyncedTab) 1 else 0
+                var sel by remember(track.path) {
+                    mutableStateOf(LyricsSync.variantChoice(context, track))
+                }
+                val selClamped = sel.coerceIn(0, maxOf(0, tabCount - 1))
+                val syncedLines: List<LyricsSync.Line>? = when {
+                    showSyncedTab && selClamped == list.size -> synced?.lines
+                    selClamped < aligned.size -> aligned[selClamped]
+                    else -> null
+                }
                 Column {
-                    if (list.size > 1) {
+                    if (tabCount > 1) {
                         TabRow(
-                            selectedTabIndex = sel.coerceAtMost(list.size - 1),
+                            selectedTabIndex = selClamped,
                             containerColor = Color.Transparent,
                             contentColor = Tokens.TextPrimary,
                             indicator = { positions ->
                                 TabRowDefaults.SecondaryIndicator(
-                                    modifier = Modifier.tabIndicatorOffset(positions[sel.coerceAtMost(list.size - 1)]),
+                                    modifier = Modifier.tabIndicatorOffset(positions[selClamped]),
                                     color = Tokens.TextPrimary
                                 )
                             }
                         ) {
                             list.forEachIndexed { i, l ->
-                                Tab(selected = sel == i, onClick = { sel = i }, text = {
-                                    Text(
-                                        lyricsLabel(l), fontSize = 12.sp,
-                                        color = if (sel == i) Tokens.TextPrimary else Tokens.TextMuted
-                                    )
-                                })
+                                Tab(
+                                    selected = selClamped == i,
+                                    onClick = {
+                                        sel = i
+                                        LyricsSync.setVariantChoice(context, track, i)
+                                    },
+                                    text = {
+                                        Text(
+                                            lyricsLabel(l), fontSize = 12.sp,
+                                            color = if (selClamped == i) {
+                                                Tokens.TextPrimary
+                                            } else {
+                                                Tokens.TextMuted
+                                            }
+                                        )
+                                    }
+                                )
+                            }
+                            if (showSyncedTab) {
+                                Tab(
+                                    selected = selClamped == list.size,
+                                    onClick = {
+                                        sel = list.size
+                                        LyricsSync.setVariantChoice(
+                                            context, track, list.size
+                                        )
+                                    },
+                                    text = {
+                                        Text(
+                                            "Synced", fontSize = 12.sp,
+                                            color = if (selClamped == list.size) {
+                                                Tokens.TextPrimary
+                                            } else {
+                                                Tokens.TextMuted
+                                            }
+                                        )
+                                    }
+                                )
                             }
                         }
                     }
-                    Text(
-                        list[sel.coerceAtMost(list.size - 1)].text,
-                        color = Tokens.TextPrimary, fontSize = 15.sp,
-                        modifier = Modifier
-                            .verticalScroll(rememberScrollState())
-                            .padding(vertical = 12.dp)
-                    )
+                    if (syncedLines != null) {
+                        SyncedLyricsList(
+                            lines = syncedLines,
+                            offsetMs = offsetMs,
+                            onSeek = onSeek,
+                            modifier = Modifier.weight(1f)
+                        )
+                        // Offset nudge + source, honest and small.
+                        Row(
+                            Modifier.fillMaxWidth().padding(top = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                when (synced?.source) {
+                                    "sidecar" -> "Synced · .lrc file"
+                                    "embedded" -> "Synced · embedded"
+                                    "cache" -> "Synced · LRCLIB (cached)"
+                                    "lrclib" -> "Synced · LRCLIB"
+                                    else -> "Synced"
+                                },
+                                color = Tokens.TextMuted, fontSize = 11.sp,
+                                modifier = Modifier.weight(1f)
+                            )
+                            listOf(-500L to "−0.5", -100L to "−", 100L to "+", 500L to "+0.5")
+                                .forEach { (delta, label) ->
+                                    TextButton(onClick = {
+                                        offsetMs += delta
+                                        LyricsSync.setOffsetMs(context, track, offsetMs)
+                                    }) {
+                                        Text(
+                                            label, color = Tokens.TextSecondary,
+                                            fontSize = 13.sp
+                                        )
+                                    }
+                                }
+                            Text(
+                                "%+.1fs".format(offsetMs / 1000f),
+                                color = Tokens.TextMuted, fontSize = 11.sp
+                            )
+                        }
+                    } else {
+                        Text(
+                            list[selClamped.coerceAtMost(list.size - 1)].text,
+                            color = Tokens.TextPrimary, fontSize = 15.sp,
+                            modifier = Modifier
+                                .verticalScroll(rememberScrollState())
+                                .padding(vertical = 12.dp)
+                        )
+                    }
                 }
             }
+        }
+    }
+}
+
+/**
+ * Synced line list: current line highlighted, auto-scroll keeps it in
+ * view, tap a line to seek there. Highlight follows
+ * PlayerState.positionMs (500 ms service ticker) + the per-track offset.
+ */
+@Composable
+private fun SyncedLyricsList(
+    lines: List<LyricsSync.Line>,
+    offsetMs: Long,
+    onSeek: (Long) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val listState = rememberLazyListState()
+    val position = PlayerState.positionMs
+    val current = lines.indexOfLast { it.timeMs + offsetMs <= position }
+    LaunchedEffect(current) {
+        if (current >= 0) {
+            listState.animateScrollToItem(maxOf(0, current - 2))
+        }
+    }
+    LazyColumn(
+        modifier.fillMaxWidth(),
+        state = listState,
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(vertical = 12.dp)
+    ) {
+        itemsIndexed(lines, key = { i, line -> "$i-${line.timeMs}" }) { i, line ->
+            val isCurrent = i == current
+            Text(
+                line.text.ifBlank { "♪" },
+                color = when {
+                    isCurrent -> Tokens.TextPrimary
+                    i < current -> Tokens.TextSecondary
+                    else -> Tokens.TextMuted
+                },
+                fontSize = if (isCurrent) 17.sp else 15.sp,
+                fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal,
+                lineHeight = 22.sp,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(Tokens.ChipShape)
+                    .clickable { onSeek(maxOf(0L, line.timeMs + offsetMs)) }
+                    .padding(horizontal = 8.dp, vertical = 6.dp)
+            )
         }
     }
 }

@@ -262,7 +262,14 @@ class PlaylistStore(context: Context) {
         try { JSONObject(file.readText()) } catch (e: Exception) { JSONObject() }
     } else JSONObject()
 
-    data class Playlist(val name: String, val paths: MutableList<String>)
+    /** [cover] is a base64 JPEG thumbnail (square, <=512px) chosen by
+     *  the user, or null for the default queue icon. Stored inline so
+     *  it travels with playlists.json and the app-data backup. */
+    data class Playlist(
+        val name: String,
+        val paths: MutableList<String>,
+        var cover: String? = null
+    )
 
     fun favorites(): MutableSet<String> {
         val arr = root.optJSONArray("favorites") ?: JSONArray()
@@ -284,7 +291,12 @@ class PlaylistStore(context: Context) {
             val paths = mutableListOf<String>()
             val pa = o.optJSONArray("paths") ?: JSONArray()
             for (j in 0 until pa.length()) paths.add(pa.getString(j))
-            out.add(Playlist(o.getString("name"), paths))
+            out.add(
+                Playlist(
+                    o.getString("name"), paths,
+                    o.optString("cover").takeIf { it.isNotBlank() }
+                )
+            )
         }
         return out
     }
@@ -292,7 +304,9 @@ class PlaylistStore(context: Context) {
     fun setPlaylists(lists: List<Playlist>) {
         val arr = JSONArray()
         for (p in lists) {
-            arr.put(JSONObject().put("name", p.name).put("paths", JSONArray(p.paths.toList())))
+            val o = JSONObject().put("name", p.name).put("paths", JSONArray(p.paths.toList()))
+            p.cover?.let { o.put("cover", it) }
+            arr.put(o)
         }
         root.put("playlists", arr)
         save()

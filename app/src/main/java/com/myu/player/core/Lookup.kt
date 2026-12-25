@@ -67,6 +67,43 @@ object Lookup {
         }
     }
 
+    /**
+     * Synced LRC text from LRCLIB, or null. Exact match first, then
+     * search, preferring the candidate whose duration is closest to
+     * the track's (a wrong-duration LRC drifts). Used by the synced
+     * lyrics panel; the result is cached by LyricsSync.
+     */
+    fun syncedLyrics(artist: String, title: String, durationSec: Int): String? {
+        val exact = getJson(
+            "https://lrclib.net/api/get?artist_name=${enc(artist)}&track_name=${enc(title)}&duration=$durationSec"
+        )
+        if (exact != null) {
+            try {
+                val synced = JSONObject(exact).optString("syncedLyrics")
+                if (synced.isNotBlank()) return synced
+            } catch (e: Exception) {
+            }
+        }
+        val search = getJson(
+            "https://lrclib.net/api/search?track_name=${enc(title)}&artist_name=${enc(artist)}"
+        ) ?: return null
+        return try {
+            val arr = JSONArray(search)
+            var best: String? = null
+            var bestDelta = Int.MAX_VALUE
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                val synced = o.optString("syncedLyrics")
+                if (synced.isBlank()) continue
+                val delta = kotlin.math.abs(o.optInt("duration", durationSec) - durationSec)
+                if (delta < bestDelta) { bestDelta = delta; best = synced }
+            }
+            best
+        } catch (e: Exception) {
+            null
+        }
+    }
+
     private fun stripTimestamps(lrc: String): String =
         lrc.lines().joinToString("\n") { it.replace(Regex("^\\[\\d+:\\d+[.:]\\d+\\]\\s?"), "") }.trim()
 

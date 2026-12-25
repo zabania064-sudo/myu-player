@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
@@ -38,6 +39,7 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.QueueMusic
 import androidx.compose.material.icons.filled.Search
@@ -61,7 +63,10 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.foundation.Image
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -743,7 +748,12 @@ fun TracksTab(
     var sortMenu by remember { mutableStateOf(false) }
     // Multi-select: long-press a row to enter, taps toggle, back exits.
     val selection = state.selection
-    BackHandler(enabled = selection.active) { selection.exit() }
+    val listScope = rememberCoroutineScope()
+    // Back clears selection first, then the search, before any tab pop
+    // (the root handler in MainActivity owns the tab stack).
+    BackHandler(enabled = selection.active || query.isNotEmpty()) {
+        if (selection.active) selection.exit() else query = ""
+    }
     val all = Library.tracks
     val filtered = all.filter {
         (!favOnly || favorites.contains(it.path)) &&
@@ -772,12 +782,26 @@ fun TracksTab(
                 placeholder = { Text("Search your library", color = Tokens.TextMuted) },
                 leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null, tint = Tokens.TextMuted) },
                 trailingIcon = {
-                    IconButton(onClick = { favOnly = !favOnly }) {
-                        Icon(
-                            if (favOnly) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
-                            contentDescription = "Favorites only",
-                            tint = if (favOnly) Tokens.TextPrimary else Tokens.TextMuted
-                        )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (query.isNotEmpty()) {
+                            IconButton(onClick = {
+                                query = ""
+                                listScope.launch { state.listState.scrollToItem(0) }
+                            }) {
+                                Icon(
+                                    Icons.Filled.Close,
+                                    contentDescription = "Clear search",
+                                    tint = Tokens.TextSecondary
+                                )
+                            }
+                        }
+                        IconButton(onClick = { favOnly = !favOnly }) {
+                            Icon(
+                                if (favOnly) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
+                                contentDescription = "Favorites only",
+                                tint = if (favOnly) Tokens.TextPrimary else Tokens.TextMuted
+                            )
+                        }
                     }
                 },
                 singleLine = true,
@@ -916,12 +940,19 @@ private fun GroupTab(
     val current = open
     if (current != null) {
         val list = groups[current] ?: emptyList()
-        BackHandler(enabled = selection.active) { selection.exit() }
+        BackHandler {
+            if (selection.active) selection.exit() else open = null
+        }
         Column(Modifier.fillMaxSize()) {
-            TextButton(onClick = {
-                selection.exit()
-                open = null
-            }) { Text("‹ All", color = Tokens.TextPrimary) }
+            Row(
+                Modifier.padding(start = 12.dp, top = 8.dp, bottom = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                BackButton(onClick = {
+                    selection.exit()
+                    open = null
+                })
+            }
             if (selection.active) {
                 SelectionHeader(selection, list.map { it.path })
             }
@@ -1024,6 +1055,95 @@ fun FoldersTab(
     "No folders yet.", actions, favorites, onFavorites, state
 )
 
+/** Decode a stored playlist cover (base64 JPEG) for display. */
+@Composable
+private fun rememberPlaylistCover(cover: String?): android.graphics.Bitmap? =
+    remember(cover) {
+        if (cover.isNullOrBlank()) {
+            null
+        } else {
+            try {
+                val bytes = android.util.Base64.decode(cover, android.util.Base64.DEFAULT)
+                Library.decodeCoverSampled(bytes, 256)
+            } catch (e: Exception) {
+                null
+            }
+        }
+    }
+
+/** Centre-crop square, cap at 512px, JPEG -> base64 for storage. */
+private fun encodePlaylistCover(src: android.graphics.Bitmap): String? {
+    return try {
+        val side = minOf(src.width, src.height)
+        val cropped = android.graphics.Bitmap.createBitmap(
+            src, (src.width - side) / 2, (src.height - side) / 2, side, side
+        )
+        val scaled = if (side > 512) {
+            android.graphics.Bitmap.createScaledBitmap(cropped, 512, 512, true)
+        } else {
+            cropped
+        }
+        val out = java.io.ByteArrayOutputStream()
+        scaled.compress(android.graphics.Bitmap.CompressFormat.JPEG, 85, out)
+        android.util.Base64.encodeToString(out.toByteArray(), android.util.Base64.NO_WRAP)
+    } catch (e: Exception) {
+        null
+    }
+}
+
+/**
+ * The playlist cover slot (52dp in the list): the chosen picture, or
+ * the queue icon when none is set, with a small camera badge. Tap (or
+ * long-press the row) opens add/change/remove.
+ */
+@Composable
+private fun PlaylistCoverSlot(
+    pl: PlaylistStore.Playlist,
+    size: androidx.compose.ui.unit.Dp = 52.dp,
+    onClick: () -> Unit
+) {
+    val bmp = rememberPlaylistCover(pl.cover)
+    Box(Modifier.size(size)) {
+        Box(
+            Modifier
+                .size(size)
+                .clip(Tokens.ThumbShape)
+                .background(Tokens.SurfaceHighest)
+                .clickable { onClick() },
+            contentAlignment = Alignment.Center
+        ) {
+            if (bmp != null) {
+                Image(
+                    bitmap = bmp.asImageBitmap(),
+                    contentDescription = "Playlist cover",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.size(size).clip(Tokens.ThumbShape)
+                )
+            } else {
+                Icon(
+                    Icons.Filled.QueueMusic, contentDescription = "Add playlist cover",
+                    tint = Tokens.TextSecondary
+                )
+            }
+        }
+        Box(
+            Modifier
+                .align(Alignment.BottomEnd)
+                .offset(x = 4.dp, y = 4.dp)
+                .size(20.dp)
+                .clip(CircleShape)
+                .background(Tokens.TextPrimary),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                Icons.Filled.PhotoCamera, contentDescription = null,
+                tint = Tokens.Bg, modifier = Modifier.size(12.dp)
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun PlaylistsTab(
     actions: LibraryActions,
@@ -1031,26 +1151,124 @@ fun PlaylistsTab(
     onFavorites: (Set<String>) -> Unit,
     state: PlaylistsTabState
 ) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val scope = rememberCoroutineScope()
     var lists by remember { mutableStateOf(actions.store.playlists()) }
     var creating by remember { mutableStateOf(false) }
     var newName by remember { mutableStateOf("") }
     var openName by state::openName
     val selection = state.selection
     val byPath = remember(Library.tracks) { Library.tracks.associateBy { it.path } }
+    // Playlist whose cover is being added/changed/removed.
+    var coverTarget by remember { mutableStateOf<String?>(null) }
+
+    fun setCover(name: String, cover: String?) {
+        val updated = lists.map {
+            if (it.name == name) it.copy(cover = cover) else it
+        }
+        lists = updated
+        actions.store.setPlaylists(updated)
+    }
+
+    val pickCover = rememberLauncherForActivityResult(
+        ActivityResultContracts.GetContent()
+    ) { uri ->
+        val target = coverTarget
+        coverTarget = null
+        if (uri != null && target != null) {
+            scope.launch {
+                val encoded = withContext(Dispatchers.IO) {
+                    try {
+                        val bytes = context.contentResolver.openInputStream(uri)?.readBytes()
+                        val bmp = bytes?.let { Library.decodeCoverSampled(it, 1024) }
+                        bmp?.let { encodePlaylistCover(it) }
+                    } catch (e: Exception) {
+                        null
+                    }
+                }
+                if (encoded != null) {
+                    setCover(target, encoded)
+                } else {
+                    android.widget.Toast.makeText(
+                        context, "Couldn't read that image",
+                        android.widget.Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
+        }
+    }
+    val takeCover = rememberLauncherForActivityResult(
+        ActivityResultContracts.TakePicturePreview()
+    ) { bmp ->
+        val target = coverTarget
+        coverTarget = null
+        if (bmp != null && target != null) {
+            encodePlaylistCover(bmp)?.let { setCover(target, it) }
+        }
+    }
+
+    @Composable
+    fun CoverDialog() {
+        val target = coverTarget ?: return
+        val pl = lists.find { it.name == target } ?: return
+        AlertDialog(
+            onDismissRequest = { coverTarget = null },
+            title = { Text("Playlist cover") },
+            text = {
+                Column {
+                    TextButton(onClick = { pickCover.launch("image/*") }) {
+                        Text("Choose from gallery", color = Tokens.TextPrimary)
+                    }
+                    TextButton(onClick = { takeCover.launch(null) }) {
+                        Text("Take photo", color = Tokens.TextPrimary)
+                    }
+                    if (pl.cover != null) {
+                        TextButton(onClick = {
+                            setCover(target, null)
+                            coverTarget = null
+                        }) { Text("Remove cover", color = Tokens.Danger) }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { coverTarget = null }) { Text("Cancel") }
+            }
+        )
+    }
 
     val openList = lists.find { it.name == openName }
     if (openList != null) {
         val tracks = openList.paths.mapNotNull { byPath[it] }
-        BackHandler(enabled = selection.active) { selection.exit() }
+        BackHandler {
+            if (selection.active) selection.exit() else openName = null
+        }
         Column(Modifier.fillMaxSize()) {
-            TextButton(onClick = {
-                selection.exit()
-                openName = null
-            }) { Text("‹ Playlists", color = Tokens.TextPrimary) }
-            Text(
-                openList.name, color = Tokens.TextPrimary, fontSize = 19.sp, fontWeight = FontWeight.Bold,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
-            )
+            Row(
+                Modifier.padding(start = 12.dp, top = 8.dp, bottom = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                BackButton(onClick = {
+                    selection.exit()
+                    openName = null
+                })
+            }
+            Row(
+                Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                PlaylistCoverSlot(openList, 56.dp) { coverTarget = openList.name }
+                Spacer(Modifier.width(12.dp))
+                Column {
+                    Text(
+                        openList.name, color = Tokens.TextPrimary, fontSize = 19.sp,
+                        fontWeight = FontWeight.Bold, maxLines = 2
+                    )
+                    Text(
+                        "${tracks.size} tracks",
+                        color = Tokens.TextMuted, fontSize = 13.sp
+                    )
+                }
+            }
             if (selection.active) {
                 SelectionHeader(selection, tracks.map { it.path })
             }
@@ -1092,6 +1310,7 @@ fun PlaylistsTab(
                 BatchBar(selection, favorites, onFavorites, actions, tracks)
             }
         }
+        CoverDialog()
         return
     }
 
@@ -1126,19 +1345,14 @@ fun PlaylistsTab(
                             .padding(horizontal = 12.dp, vertical = 4.dp)
                             .clip(Tokens.CardShape)
                             .background(Tokens.Surface)
-                            .clickable { openName = pl.name }
+                            .combinedClickable(
+                                onClick = { openName = pl.name },
+                                onLongClick = { coverTarget = pl.name }
+                            )
                             .padding(horizontal = 12.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Box(
-                            Modifier
-                                .size(52.dp)
-                                .clip(Tokens.ThumbShape)
-                                .background(Tokens.SurfaceHighest),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(Icons.Filled.QueueMusic, contentDescription = null, tint = Tokens.TextSecondary)
-                        }
+                        PlaylistCoverSlot(pl) { coverTarget = pl.name }
                         Spacer(Modifier.width(12.dp))
                         Column(Modifier.weight(1f)) {
                             Text(pl.name, color = Tokens.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Medium)
@@ -1155,6 +1369,7 @@ fun PlaylistsTab(
             }
         }
     }
+    CoverDialog()
     if (creating) {
         AlertDialog(
             onDismissRequest = { creating = false },

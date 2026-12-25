@@ -49,11 +49,30 @@ class PlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
     // output picker can mark what's actually playing — including
     // changes made outside the app (unplug, Bluetooth drop).
     private val routingListener = AudioRouting.OnRoutingChangedListener { router ->
-        PlayerState.routedDeviceId = try {
-            router.routedDevice?.id ?: -1
-        } catch (e: Exception) {
-            -1
+        val device = try { router.routedDevice } catch (e: Exception) { null }
+        PlayerState.routedDeviceId = device?.id ?: -1
+        // Per-device EQ memory: earpods tuning loads on Bluetooth,
+        // speaker tuning when it drops back (v0.5.0).
+        val kind = when (device?.type) {
+            AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
+            AudioDeviceInfo.TYPE_BLUETOOTH_SCO -> "bluetooth"
+            AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
+            AudioDeviceInfo.TYPE_WIRED_HEADSET,
+            AudioDeviceInfo.TYPE_USB_HEADSET -> "wired"
+            AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> "speaker"
+            else -> null
         }
+        if (kind != null) {
+            EqStore.onDeviceKind(this, kind)?.let { applyEq(it) }
+        }
+    }
+
+    /** Push the persisted EQ state into the effect chain + channel gains. */
+    private fun applyEq(state: EqState = EqStore.load(this)) {
+        val session = PlayerState.audioSessionId
+        if (session != 0) EqEngine.apply(session, state)
+        val (left, right) = EqStore.channelVolumes(state)
+        try { player?.setVolume(left, right) } catch (e: Exception) { }
     }
 
     // Widget lyric line: refreshed on a light ~4s tick, only while playing
@@ -125,6 +144,20 @@ class PlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
             setOnPreparedListener {
                 PlayerState.durationMs = it.duration.toLong()
                 PlayerState.audioSessionId = it.audioSessionId
+                // Sync per-device EQ memory with the device actually
+                // routed right now (covers BT connected before play,
+                // where no routing-change callback may have fired).
+                val routedKind = when (try { it.routedDevice?.type } catch (e: Exception) { null }) {
+                    AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
+                    AudioDeviceInfo.TYPE_BLUETOOTH_SCO -> "bluetooth"
+                    AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
+                    AudioDeviceInfo.TYPE_WIRED_HEADSET,
+                    AudioDeviceInfo.TYPE_USB_HEADSET -> "wired"
+                    AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> "speaker"
+                    else -> null
+                }
+                if (routedKind != null) EqStore.onDeviceKind(this@PlaybackService, routedKind)
+                applyEq()
                 PlayerState.routedDeviceId = try {
                     it.routedDevice?.id ?: -1
                 } catch (e: Exception) {
@@ -350,6 +383,7 @@ class PlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
                 MusicWidget.refresh(this)
             }
             ACTION_SET_OUTPUT -> setOutput(intent.getIntExtra(EXTRA_DEVICE_ID, -1))
+            ACTION_APPLY_EQ -> applyEq()
             ACTION_STOP -> stopPlayback()
             ACTION_TOGGLE -> if (PlayerState.isPlaying) pause() else play()
             ACTION_NEXT -> next()
@@ -685,7 +719,7 @@ class PlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
         when (focus) {
             AudioManager.AUDIOFOCUS_LOSS, AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> pause()
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> player?.setVolume(0.2f, 0.2f)
-            AudioManager.AUDIOFOCUS_GAIN -> player?.setVolume(1f, 1f)
+            AudioManager.AUDIOFOCUS_GAIN -> applyEq()
         }
     }
 
@@ -814,6 +848,7 @@ class PlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
         const val ACTION_CLEAR_USER_QUEUE = "com.myu.player.CLEAR_USER_QUEUE"
         const val ACTION_PLAY_USER_ITEM = "com.myu.player.PLAY_USER_ITEM"
         const val ACTION_JUMP_TO = "com.myu.player.JUMP_TO"
+        const val ACTION_APPLY_EQ = "com.myu.player.APPLY_EQ"
         const val EXTRA_DEVICE_ID = "device_id"
         const val EXTRA_POSITION = "position"
         const val EXTRA_DELTA = "delta"

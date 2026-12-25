@@ -92,7 +92,12 @@ object Backup {
      *  Deliberately excluded: "queue" (transient playback state),
      *  "crashlog", and "backup" itself (it holds THIS device's picked
      *  folder URI — restoring it elsewhere would be wrong). */
-    private val SETTINGS_FILES = listOf("ui", "widget", "video", "library", "playback", "app")
+    // "eq" (bands/presets/per-device/shaping/custom presets) and
+    // "lyrics" (LRCLIB cache, per-track offsets, variant choices)
+    // joined in v0.5.0. Schema stays 2: the new sections are additive
+    // and older restorers simply ignore prefs files they don't know.
+    private val SETTINGS_FILES =
+        listOf("ui", "widget", "video", "library", "playback", "app", "eq", "lyrics")
 
     fun buildDataJson(context: Context): JSONObject {
         val root = JSONObject()
@@ -104,7 +109,9 @@ object Backup {
         val music = JSONObject()
         val mps = JSONArray()
         for (p in musicStore.playlists()) {
-            mps.put(JSONObject().put("name", p.name).put("paths", JSONArray(p.paths.toList())))
+            val o = JSONObject().put("name", p.name).put("paths", JSONArray(p.paths.toList()))
+            p.cover?.let { o.put("cover", it) }
+            mps.put(o)
         }
         music.put("playlists", mps)
         music.put("favorites", JSONArray(musicStore.favorites().toList()))
@@ -232,7 +239,8 @@ object Backup {
                         out.add(
                             PlaylistStore.Playlist(
                                 o.getString("name"),
-                                stringList(o.getJSONArray("paths")).toMutableList()
+                                stringList(o.getJSONArray("paths")).toMutableList(),
+                                o.optString("cover").takeIf { it.isNotBlank() }
                             )
                         )
                     }

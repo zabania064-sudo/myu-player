@@ -6,6 +6,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -21,6 +22,7 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -63,6 +65,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -253,6 +256,22 @@ fun MusicApp() {
     var videoScanVersion by remember { mutableStateOf(0) }
     var videoScanned by remember { mutableStateOf(false) }
     var videoScreen by remember { mutableStateOf("home") }
+    // Back-stack tab history (v0.5.0): back pops detail -> list ->
+    // previous tab -> stays in app. It never exits; Home/Recents do.
+    var tabHistory by remember { mutableStateOf<List<Int>>(emptyList()) }
+    var videoTabHistory by remember { mutableStateOf<List<Int>>(emptyList()) }
+    fun changeMusicTab(next: Int) {
+        if (next in TABS.indices && next != libraryUi.tab) {
+            tabHistory = tabHistory + libraryUi.tab
+            libraryUi.tab = next
+        }
+    }
+    fun changeVideoTab(next: Int) {
+        if (next != videoUi.tab) {
+            videoTabHistory = videoTabHistory + videoUi.tab
+            videoUi.tab = next
+        }
+    }
     val videoStore = remember { VideoStore(context) }
     val iptvStore = remember { IptvStore(context) }
 
@@ -545,6 +564,43 @@ fun MusicApp() {
         )
     }
 
+    // Root back handler: registered FIRST so every inner handler
+    // (selection, search, detail, Settings sub-page, Now Playing…)
+    // wins while it is enabled. Whatever reaches here pops one level
+    // of the stack — and at the root it simply stays. Back never
+    // exits the app.
+    BackHandler {
+        if (mode == "video") {
+            when {
+                videoScreen == "settings" -> videoScreen = "home"
+                videoUi.showStreamForm -> videoUi.showStreamForm = false
+                videoUi.openFolder != null -> videoUi.openFolder = null
+                videoUi.openPlaylist != null -> videoUi.openPlaylist = null
+                videoTabHistory.isNotEmpty() -> {
+                    videoUi.tab = videoTabHistory.last()
+                    videoTabHistory = videoTabHistory.dropLast(1)
+                }
+                else -> Unit // root: stay in app
+            }
+        } else {
+            when (screen) {
+                Screen.Settings -> screen = settingsFrom
+                is Screen.Fixer -> screen = fixerFrom
+                Screen.NowPlaying -> screen = Screen.LibraryScreen
+                Screen.UpNext -> screen = Screen.NowPlaying
+                Screen.LibraryScreen -> {
+                    // Selection/search/detail clear in their own inner
+                    // handlers first; this is the tab-level pop.
+                    if (tabHistory.isNotEmpty()) {
+                        libraryUi.tab = tabHistory.last()
+                        tabHistory = tabHistory.dropLast(1)
+                    }
+                    // else root tab: stay in app, never exit
+                }
+            }
+        }
+    }
+
     Box(
         Modifier
             .fillMaxSize()
@@ -579,6 +635,7 @@ fun MusicApp() {
                     // player writes them from its own activity).
                     refreshKey = resumeTick,
                     onSwitchToMusic = { switchMode("music") },
+                    onTabChange = { changeVideoTab(it) },
                     onOpenSettings = { videoScreen = "settings" }
                 )
             }
@@ -693,7 +750,7 @@ fun MusicApp() {
                         TABS.forEachIndexed { i, name ->
                             Tab(
                                 selected = tab == i,
-                                onClick = { tab = i },
+                                onClick = { changeMusicTab(i) },
                                 text = {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         Icon(
@@ -711,7 +768,43 @@ fun MusicApp() {
                             )
                         }
                     }
-                    Box(Modifier.weight(1f)) {
+                    // Swipe left/right on the library content switches
+                    // tab (tap on the tab row still works — the gesture
+                    // is only an accelerator). Disabled inside a detail
+                    // or while selecting, so it never fights those.
+                    val swipeEnabled = !libraryUi.tracks.selection.active &&
+                        !libraryUi.albums.selection.active &&
+                        !libraryUi.artists.selection.active &&
+                        !libraryUi.folders.selection.active &&
+                        !libraryUi.playlists.selection.active &&
+                        libraryUi.albums.open == null &&
+                        libraryUi.artists.open == null &&
+                        libraryUi.folders.open == null &&
+                        libraryUi.playlists.openName == null
+                    Box(
+                        Modifier
+                            .weight(1f)
+                            .pointerInput(tab, swipeEnabled) {
+                                if (!swipeEnabled) return@pointerInput
+                                var totalX = 0f
+                                detectHorizontalDragGestures(
+                                    onDragStart = { totalX = 0f },
+                                    onDragEnd = {
+                                        val threshold = 72.dp.toPx()
+                                        if (totalX <= -threshold) {
+                                            changeMusicTab(tab + 1)
+                                        } else if (totalX >= threshold) {
+                                            changeMusicTab(tab - 1)
+                                        }
+                                        totalX = 0f
+                                    },
+                                    onDragCancel = { totalX = 0f },
+                                    onHorizontalDrag = { _, dragAmount ->
+                                        totalX += dragAmount
+                                    }
+                                )
+                            }
+                    ) {
                         // scanVersion read so a rescan recomposes the lists
                         val v = scanVersion
                         if (!scanned && v == 0) {
