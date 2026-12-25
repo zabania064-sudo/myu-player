@@ -550,7 +550,7 @@ fun NowPlayingScreen(
                     ActionChip(
                         modifier = Modifier.weight(1f),
                         icon = { Icon(Icons.Filled.Lyrics, contentDescription = null, tint = Tokens.TextPrimary, modifier = Modifier.size(18.dp)) },
-                        label = if (showLyrics) "Hide lyrics" else "Lyrics",
+                        label = if (showLyrics) "Hide" else "Lyrics",
                         onClick = { showLyrics = !showLyrics }
                     )
                     ActionChip(
@@ -691,7 +691,8 @@ private fun ActionChip(
         Spacer(Modifier.size(6.dp))
         Text(
             label, color = Tokens.TextPrimary, fontSize = 13.sp,
-            fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false
+            fontWeight = FontWeight.Medium, maxLines = 1,
+            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
         )
     }
 }
@@ -833,10 +834,10 @@ private fun LyricsPanel(
                             modifier = Modifier.weight(1f)
                         )
                         // Offset nudge + source, honest and small.
-                        Row(
-                            Modifier.fillMaxWidth().padding(top = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
+                        // Two rows: the source label gets the full width
+                        // (single line, ellipsized) so it never wraps or
+                        // squeezes the offset buttons into truncation.
+                        Column(Modifier.fillMaxWidth().padding(top = 4.dp)) {
                             Text(
                                 when (synced?.source) {
                                     "sidecar" -> "Synced · .lrc file"
@@ -846,24 +847,32 @@ private fun LyricsPanel(
                                     else -> "Synced"
                                 },
                                 color = Tokens.TextMuted, fontSize = 11.sp,
-                                modifier = Modifier.weight(1f)
+                                maxLines = 1,
+                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
                             )
-                            listOf(-500L to "−0.5", -100L to "−", 100L to "+", 500L to "+0.5")
-                                .forEach { (delta, label) ->
-                                    TextButton(onClick = {
-                                        offsetMs += delta
-                                        LyricsSync.setOffsetMs(context, track, offsetMs)
-                                    }) {
-                                        Text(
-                                            label, color = Tokens.TextSecondary,
-                                            fontSize = 13.sp
-                                        )
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.End
+                            ) {
+                                listOf(-500L to "−0.5", -100L to "−", 100L to "+", 500L to "+0.5")
+                                    .forEach { (delta, label) ->
+                                        TextButton(onClick = {
+                                            offsetMs += delta
+                                            LyricsSync.setOffsetMs(context, track, offsetMs)
+                                        }) {
+                                            Text(
+                                                label, color = Tokens.TextSecondary,
+                                                fontSize = 13.sp, maxLines = 1, softWrap = false
+                                            )
+                                        }
                                     }
-                                }
-                            Text(
-                                "%+.1fs".format(offsetMs / 1000f),
-                                color = Tokens.TextMuted, fontSize = 11.sp
-                            )
+                                Text(
+                                    "%+.1fs".format(offsetMs / 1000f),
+                                    color = Tokens.TextMuted, fontSize = 11.sp,
+                                    maxLines = 1, softWrap = false
+                                )
+                            }
                         }
                     } else {
                         Text(

@@ -5,6 +5,7 @@ import android.media.MediaMetadataRetriever
 import android.media.MediaScannerConnection
 import android.os.Environment
 import android.provider.MediaStore
+import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -30,6 +31,8 @@ data class Track(
  */
 object Library {
 
+    private val rescanMutex = kotlinx.coroutines.sync.Mutex()
+
     @Volatile
     var tracks: List<Track> = emptyList()
         private set
@@ -41,7 +44,10 @@ object Library {
      * this, Rescan queried a stale MediaStore and newly pushed
      * files only appeared after an app restart / system scan.
      */
-    suspend fun rescanWithMediaScan(context: Context): List<Track> {
+    suspend fun rescanWithMediaScan(context: Context): List<Track> =
+        rescanMutex.withLock { rescanWithMediaScanLocked(context) }
+
+    private suspend fun rescanWithMediaScanLocked(context: Context): List<Track> {
         val prefs = context.getSharedPreferences("library", Context.MODE_PRIVATE)
         val roots = mutableListOf<File>()
         if (prefs.getString("folder_mode", "all") == "folder") {
@@ -59,48 +65,137 @@ object Library {
                 } catch (e: Exception) {
                 }
             }
+            // Explicit primary-volume paths: getExternalStoragePublicDirectory
+            // can resolve oddly on some OEM builds, and fixtures pushed to
+            // Downloads must be found without an app restart.
+            roots.add(File("/storage/emulated/0/Download"))
+            roots.add(File("/storage/emulated/0/Music"))
         }
         val exts = setOf("mp3", "m4a", "aac", "flac", "ogg", "opus", "wav", "m4b", "amr")
-        val known = tracks.map { it.path }.toHashSet()
-        val candidates = mutableListOf<String>()
-        for (root in roots) {
+        val discovered = LinkedHashMap<String, File>()
+        for (root in roots.distinctBy {
+            try { it.canonicalPath } catch (e: Exception) { it.absolutePath }
+        }) {
             try {
-                root.walkTopDown().maxDepth(4).forEach { f ->
-                    if (f.isFile && f.extension.lowercase() in exts &&
-                        f.absolutePath !in known && candidates.size < 2000
-                    ) {
-                        candidates.add(f.absolutePath)
+                root.walkTopDown().maxDepth(4)
+                    .onEnter { dir ->
+                        // Respect MediaStore exclusions: .nomedia folders,
+                        // hidden/trash dirs never enter via direct merge.
+                        !dir.name.startsWith(".") &&
+                            !File(dir, ".nomedia").exists()
                     }
-                }
+                    .forEach { f ->
+                        if (f.isFile && f.extension.lowercase() in exts &&
+                            !f.name.startsWith(".") && discovered.size < 10000
+                        ) {
+                            val key = try {
+                                f.canonicalPath
+                            } catch (e: Exception) {
+                                f.absolutePath
+                            }
+                            discovered[key] = f
+                        }
+                    }
             } catch (e: Exception) {
             }
         }
+        // Baseline first so we only ask the scanner about unknown files.
+        var scanned = scan(context)
+        fun canon(path: String): String =
+            try { File(path).canonicalPath } catch (e: Exception) { path }
+        val known = scanned.map { canon(it.path) }.toHashSet()
+        val hiddenCanon = hiddenPaths(context).map { canon(it) }.toHashSet()
+        val candidates = discovered.keys
+            .filter { it !in known && it !in hiddenCanon }
+            .take(2000)
         if (candidates.isNotEmpty()) {
-            kotlinx.coroutines.suspendCancellableCoroutine<Unit> { cont ->
-                val remaining = java.util.concurrent.atomic.AtomicInteger(candidates.size)
-                val resumed = java.util.concurrent.atomic.AtomicBoolean(false)
-                fun finish() {
-                    if (resumed.compareAndSet(false, true) && cont.isActive) {
-                        cont.resumeWith(Result.success(Unit))
+            // MediaScannerConnection callbacks are async and unreliable as a
+            // completion signal: they can fire before the row is queryable
+            // in MediaStore, or not fire at all for pushed files. Wait for
+            // callbacks with a short cap, then POLL MediaStore until the
+            // candidates appear; whatever still is not indexed gets merged
+            // directly from disk below, so Rescan never needs a restart.
+            kotlinx.coroutines.withTimeoutOrNull(6000) {
+                kotlinx.coroutines.suspendCancellableCoroutine<Unit> { cont ->
+                    val remaining = java.util.concurrent.atomic.AtomicInteger(candidates.size)
+                    val resumed = java.util.concurrent.atomic.AtomicBoolean(false)
+                    fun finish() {
+                        if (resumed.compareAndSet(false, true) && cont.isActive) {
+                            cont.resumeWith(Result.success(Unit))
+                        }
+                    }
+                    try {
+                        MediaScannerConnection.scanFile(
+                            context, candidates.toTypedArray(), null
+                        ) { _, _ ->
+                            if (remaining.decrementAndGet() <= 0) finish()
+                        }
+                    } catch (e: Exception) {
+                        finish()
                     }
                 }
-                try {
-                    MediaScannerConnection.scanFile(
-                        context, candidates.toTypedArray(), null
-                    ) { _, _ ->
-                        if (remaining.decrementAndGet() <= 0) finish()
-                    }
-                } catch (e: Exception) {
-                    finish()
-                }
-                // Never hang Rescan on a scanner that never calls back.
-                Thread {
-                    try { Thread.sleep(15000) } catch (e: Exception) { }
-                    finish()
-                }.start()
             }
+            val deadline = System.currentTimeMillis() + 5000
+            while (System.currentTimeMillis() < deadline) {
+                scanned = scan(context)
+                val paths = scanned.map { canon(it.path) }.toHashSet()
+                if (candidates.all { it in paths }) break
+                kotlinx.coroutines.delay(500)
+            }
+            scanned = scan(context)
         }
-        return scan(context)
+        // Direct-merge fallback: readable files the scanner still has not
+        // indexed (scoped-storage Downloads pushes are the classic case)
+        // join the library from their own tags right now.
+        val scannedPaths = scanned.map { canon(it.path) }.toHashSet()
+        val extra = discovered.entries
+            .filter { (key, _) -> key !in scannedPaths && key !in hiddenCanon }
+            .mapNotNull { (_, f) -> trackFromFile(f) }
+        if (extra.isNotEmpty()) {
+            // Persist merged paths so plain scan() (startup, edits) keeps
+            // them instead of vanishing until the next manual Rescan.
+            val mergedPrefs = context.getSharedPreferences("library", Context.MODE_PRIVATE)
+            val stored = mergedPrefs.getStringSet("merged_paths", emptySet())
+                ?.toMutableSet() ?: mutableSetOf()
+            stored.addAll(extra.map { it.path })
+            mergedPrefs.edit().putStringSet("merged_paths", stored).apply()
+            val merged = (scanned + extra).sortedBy { it.title.lowercase() }
+            tracks = merged
+            return merged
+        }
+        return scanned
+    }
+
+    /** Build a Track straight from a file's tags (MediaStore-free). */
+    private fun trackFromFile(f: File): Track? {
+        if (!f.exists() || !f.canRead()) return null
+        val tag = try { Id3.read(f) } catch (e: Exception) { null }
+        var duration = 0L
+        var mmrTitle: String? = null
+        var mmrArtist: String? = null
+        var mmrAlbum: String? = null
+        val mmr = MediaMetadataRetriever()
+        try {
+            mmr.setDataSource(f.absolutePath)
+            duration = mmr.extractMetadata(
+                MediaMetadataRetriever.METADATA_KEY_DURATION
+            )?.toLongOrNull() ?: 0L
+            mmrTitle = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)
+            mmrArtist = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST)
+            mmrAlbum = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM)
+        } catch (e: Exception) {
+        } finally {
+            try { mmr.release() } catch (e: Exception) { }
+        }
+        if (duration <= 0L) return null
+        return Track(
+            path = f.absolutePath,
+            title = tag?.title ?: mmrTitle ?: f.nameWithoutExtension,
+            artist = tag?.artist ?: mmrArtist ?: "Unknown artist",
+            album = tag?.album ?: mmrAlbum ?: "Unknown album",
+            durationMs = duration,
+            modifiedMs = try { f.lastModified() } catch (e: Exception) { 0L }
+        )
     }
 
     fun scan(context: Context): List<Track> {
@@ -171,7 +266,24 @@ object Library {
         // tracks the user removed from the library stay hidden across rescans
         val hidden = hiddenPaths(context)
         val filtered = if (hidden.isEmpty()) scoped else scoped.filter { it.path !in hidden }
-        val sorted = filtered.sortedBy { it.title.lowercase() }
+        // Direct-merged (unindexed) tracks persist across plain scans.
+        val mergedPaths = prefs.getStringSet("merged_paths", emptySet()) ?: emptySet()
+        val present = filtered.map {
+            try { File(it.path).canonicalPath } catch (e: Exception) { it.path }
+        }.toHashSet()
+        val extras = mergedPaths
+            .filter { path ->
+                val key = try {
+                    File(path).canonicalPath
+                } catch (e: Exception) {
+                    path
+                }
+                key !in present && path !in hidden &&
+                    (prefs.getString("folder_mode", "all") != "folder" ||
+                        path.startsWith(prefs.getString("folder_path", "") ?: ""))
+            }
+            .mapNotNull { trackFromFile(File(it)) }
+        val sorted = (filtered + extras).sortedBy { it.title.lowercase() }
         tracks = sorted
         return sorted
     }

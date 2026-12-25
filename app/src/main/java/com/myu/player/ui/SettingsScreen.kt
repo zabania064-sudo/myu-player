@@ -565,69 +565,79 @@ private fun SettingsSubPage(
                     lifecycleOwner.lifecycle.addObserver(observer)
                     onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
                 }
-                if (!allFilesGranted) {
-                    Text(
-                        "The fixer needs all-files access to rewrite tags in every folder.",
-                        color = Tokens.TextMuted, fontSize = 13.sp
+                // All-files access as a real toggle row, always visible:
+                // flipping it opens the system grant/revoke screen (the
+                // permission itself can only change there), and ON_RESUME
+                // above re-reads the true state when the user returns.
+                Row(
+                    Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        Icons.Filled.Folder, contentDescription = null,
+                        tint = Tokens.TextMuted, modifier = Modifier.size(20.dp)
                     )
-                    Spacer(Modifier.height(4.dp))
-                    SettingsActionRow(Icons.Filled.Folder, "Grant all-files access") {
-                        // Explicit flags + visible feedback + app-details
-                        // fallback: on some devices the manage-all-files
-                        // intent silently does nothing, which read as a
-                        // dead row. Never fail silently.
-                        val opened = try {
-                            val intent = Intent(
-                                Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
-                                Uri.parse("package:" + context.packageName)
-                            )
-                            context.startActivity(intent)
-                            true
-                        } catch (e: Exception) {
-                            try {
-                                context.startActivity(
-                                    Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)
-                                        
-                                )
-                                true
-                            } catch (e2: Exception) {
-                                false
-                            }
-                        }
-                        if (!opened) {
-                            try {
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            "All-files access",
+                            color = Tokens.TextPrimary, fontSize = 15.sp,
+                            maxLines = 1,
+                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                        )
+                        Text(
+                            if (allFilesGranted) {
+                                "Granted — the fixer can write anywhere."
+                            } else {
+                                "The fixer needs this to rewrite tags in every folder."
+                            },
+                            color = Tokens.TextMuted, fontSize = 12.sp
+                        )
+                    }
+                    Switch(
+                        checked = allFilesGranted,
+                        onCheckedChange = {
+                            val opened = try {
                                 context.startActivity(
                                     Intent(
-                                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                        Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
                                         Uri.parse("package:" + context.packageName)
                                     )
                                 )
-                                Toast.makeText(
-                                    context,
-                                    "Settings > Special app access > All files access",
-                                    Toast.LENGTH_LONG
-                                ).show()
+                                true
                             } catch (e: Exception) {
-                                Toast.makeText(
-                                    context,
-                                    "Couldn't open system settings",
-                                    Toast.LENGTH_SHORT
-                                ).show()
+                                try {
+                                    context.startActivity(
+                                        Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)
+                                    )
+                                    true
+                                } catch (e2: Exception) {
+                                    false
+                                }
+                            }
+                            if (!opened) {
+                                try {
+                                    context.startActivity(
+                                        Intent(
+                                            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                            Uri.parse("package:" + context.packageName)
+                                        )
+                                    )
+                                    Toast.makeText(
+                                        context,
+                                        "Settings > Special app access > All files access",
+                                        Toast.LENGTH_LONG
+                                    ).show()
+                                } catch (e: Exception) {
+                                    Toast.makeText(
+                                        context,
+                                        "Couldn't open system settings",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                }
                             }
                         }
-                    }
-                } else {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            Icons.Filled.Folder, contentDescription = null,
-                            tint = Tokens.TextMuted, modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            "All-files access granted — the fixer can write anywhere.",
-                            color = Tokens.TextMuted, fontSize = 13.sp
-                        )
-                    }
+                    )
                 }
             }
 
